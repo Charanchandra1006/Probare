@@ -1,6 +1,7 @@
 import os
 from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 from app.core.config import settings
@@ -8,7 +9,9 @@ from app.core.logging import setup_logging, logger
 from app.core.database import get_db
 from app.api.errors import QEMSAPIException, qems_exception_handler, global_exception_handler, business_error_handler, validation_exception_handler
 from app.api.middleware.security_headers import SecurityHeadersMiddleware
-from app.api.middleware import RequestContextMiddleware
+from app.api.middleware.rate_limit import GlobalRateLimitMiddleware
+from app.api.middleware.resilience import PayloadSizeLimitMiddleware, RequestTimeoutMiddleware
+from app.api.middleware import RequestContextMiddleware, get_instance_id
 from app.domain.exceptions import QEMSBusinessError
 from fastapi.exceptions import RequestValidationError
 from app.api.v1.api import api_router
@@ -56,11 +59,16 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# Security headers & request context middlewares (added BEFORE CORSMiddleware so CORS is outermost)
+# Inner-to-outer middleware stack (added BEFORE CORSMiddleware so CORS stays outermost)
+app.add_middleware(RequestTimeoutMiddleware)
+app.add_middleware(GlobalRateLimitMiddleware)
+app.add_middleware(PayloadSizeLimitMiddleware)
+if settings.ENABLE_GZIP_COMPRESSION:
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(RequestContextMiddleware)
 
-# CORS configuration (outermost middleware so error responses still receive CORS headers)
+# CORS configuration (outermost middleware so error responses including 413/429/504 keep CORS headers)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -68,6 +76,17 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=[
+        "X-Request-ID",
+        "X-Correlation-ID",
+        "X-Response-Time-Ms",
+        "X-Served-By",
+        "X-RateLimit-Limit",
+        "X-RateLimit-Remaining",
+        "X-RateLimit-Reset",
+        "X-RateLimit-Policy",
+        "Retry-After",
+    ],
 )
 
 # Exception handlers
@@ -81,24 +100,29 @@ app.include_router(api_router, prefix=settings.API_V1_STR)
 
 @app.get("/health")
 async def health_check():
-    return {"status": "ok"}
+    return {"status": "ok", "instance": get_instance_id()}
 
 @app.get("/health/live")
 async def health_live():
-    return {"status": "alive"}
+    return {"status": "alive", "instance": get_instance_id()}
 
 @app.get("/health/ready")
 async def health_ready(db: AsyncSession = Depends(get_db)):
+    import asyncio
+    from fastapi.responses import JSONResponse
+    checks = {"database": "error", "redis": "error", "storage": "skipped"}
     try:
-        # Check database connection
-        await db.execute(text("SELECT 1"))
-        
-        # Check Redis connection
+        await asyncio.wait_for(db.execute(text("SELECT 1")), timeout=3.0)
+        checks["database"] = "ok"
+
         import redis.asyncio as redis_async
-        r = redis_async.from_url(settings.REDIS_URL)
-        await r.ping()
-        await r.aclose()
-        
+        r = redis_async.from_url(settings.REDIS_URL, socket_connect_timeout=2.0, socket_timeout=2.0)
+        try:
+            await asyncio.wait_for(r.ping(), timeout=2.0)
+            checks["redis"] = "ok"
+        finally:
+            await r.aclose()
+
         # Check Object Storage connection (Supabase or MinIO), non-fatal
         import httpx
         from app.integrations.storage.factory import is_supabase_storage_configured
@@ -121,15 +145,21 @@ async def health_ready(db: AsyncSession = Depends(get_db)):
                     minio_health_url = f"{settings.STORAGE_ENDPOINT}/minio/health/live"
                     resp = await client.get(minio_health_url, timeout=2.0)
                     resp.raise_for_status()
+            checks["storage"] = "ok"
         except Exception as e:
+            checks["storage"] = "degraded"
             logger.warning(f"Object storage health check failed (non-fatal): {e}")
 
-        return {"status": "ready"}
+        return {"status": "ready", "instance": get_instance_id(), "checks": checks}
     except Exception as e:
         logger.error(f"Readiness check failed: {e}")
-        from fastapi import Response
-        from fastapi.responses import JSONResponse
         return JSONResponse(
             status_code=503,
-            content={"status": "error", "message": "Dependency connection failed", "details": str(e)}
+            content={
+                "status": "error",
+                "instance": get_instance_id(),
+                "checks": checks,
+                "message": "Dependency connection failed",
+                "details": str(e),
+            },
         )

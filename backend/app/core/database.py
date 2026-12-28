@@ -27,9 +27,11 @@ engine = create_async_engine(
     connect_args=db_connect_args,
     echo=False,
     future=True,
-    pool_size=20,
-    max_overflow=10,
-    pool_timeout=30,
+    pool_size=settings.DB_POOL_SIZE,
+    max_overflow=settings.DB_MAX_OVERFLOW,
+    pool_timeout=settings.DB_POOL_TIMEOUT,
+    pool_recycle=settings.DB_POOL_RECYCLE,
+    pool_pre_ping=settings.DB_POOL_PRE_PING,
 )
 
 AsyncSessionLocal = async_sessionmaker(

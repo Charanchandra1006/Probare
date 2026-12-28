@@ -66,6 +66,29 @@ class Settings(BaseSettings):
     
     SLA_CHECK_INTERVAL_SECONDS: int = 60
 
+    # Traffic protection, rate limiting, and resilience
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_GLOBAL_PER_MINUTE: int = 120
+    RATE_LIMIT_AUTH_PER_MINUTE: int = 20
+    RATE_LIMIT_AI_PER_MINUTE: int = 15
+    RATE_LIMIT_UPLOAD_PER_MINUTE: int = 15
+    RATE_LIMIT_BULK_PER_MINUTE: int = 10
+    RATE_LIMIT_REPORT_PER_MINUTE: int = 10
+    RATE_LIMIT_WEBHOOK_PER_MINUTE: int = 60
+    MAX_REQUEST_BODY_BYTES: int = 30 * 1024 * 1024  # 30 MB (covers 25 MB uploads + multipart overhead)
+    REQUEST_TIMEOUT_SECONDS: int = 60
+    LONG_REQUEST_TIMEOUT_SECONDS: int = 120
+    TRUSTED_PROXY_HEADERS: bool = True
+    ENABLE_GZIP_COMPRESSION: bool = True
+    INSTANCE_ID: str | None = None
+
+    # Database connection pool tuning for multi-replica / load-balanced deployments
+    DB_POOL_SIZE: int = 20
+    DB_MAX_OVERFLOW: int = 10
+    DB_POOL_TIMEOUT: int = 30
+    DB_POOL_RECYCLE: int = 1800
+    DB_POOL_PRE_PING: bool = True
+
     @computed_field
     @property
     def is_production(self) -> bool:
