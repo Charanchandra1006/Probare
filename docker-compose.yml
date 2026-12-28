@@ -4,6 +4,7 @@ services:
   postgres:
     image: postgres:16-alpine
     container_name: qems-postgres
+    restart: unless-stopped
     environment:
       POSTGRES_USER: qems_user
       POSTGRES_PASSWORD: qems_password
@@ -21,6 +22,7 @@ services:
   test-postgres:
     image: postgres:16-alpine
     container_name: qems-test-postgres
+    restart: unless-stopped
     environment:
       POSTGRES_USER: qems_test_user
       POSTGRES_PASSWORD: qems_test_password
@@ -36,6 +38,8 @@ services:
   redis:
     image: redis:7-alpine
     container_name: qems-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
     ports:
       - "6380:6379"
     volumes:
@@ -49,6 +53,7 @@ services:
   minio:
     image: quay.io/minio/minio:latest
     container_name: qems-minio
+    restart: unless-stopped
     environment:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin
@@ -65,9 +70,10 @@ services:
       retries: 5
 
   backend:
-    build: 
+    build:
       context: ./backend
     container_name: qems-backend
+    restart: unless-stopped
     ports:
       - "8000:8000"
     volumes:
@@ -80,6 +86,9 @@ services:
       - STORAGE_ACCESS_KEY=minioadmin
       - STORAGE_SECRET_KEY=minioadmin
       - STORAGE_BUCKET=qems-evidence
+      - RATE_LIMIT_ENABLED=true
+      - TRUSTED_PROXY_HEADERS=true
+      - ENABLE_GZIP_COMPRESSION=true
     depends_on:
       postgres:
         condition: service_healthy
@@ -87,6 +96,12 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
 
 volumes:
