@@ -123,6 +123,33 @@ apiClient.interceptors.response.use(
             description: 'This record was modified by another user. Please refresh to see the latest version.'
           }
         }));
+      } else if (status === 413) {
+        window.dispatchEvent(new CustomEvent('probare:toast', {
+          detail: {
+            type: 'warning',
+            title: 'File Too Large',
+            description: error.response.data?.error?.message || 'The uploaded payload exceeds the maximum allowed limit.'
+          }
+        }));
+      } else if (status === 429) {
+        const retryAfter = error.response.headers?.['retry-after'] || error.response.data?.error?.retry_after_seconds;
+        window.dispatchEvent(new CustomEvent('probare:toast', {
+          detail: {
+            type: 'warning',
+            title: 'Too Many Requests',
+            description: retryAfter
+              ? `Rate limit reached. Please retry in ${retryAfter}s.`
+              : 'Rate limit reached. Please wait a moment and try again.'
+          }
+        }));
+      } else if (status === 504) {
+        window.dispatchEvent(new CustomEvent('probare:toast', {
+          detail: {
+            type: 'error',
+            title: 'Request Timed Out',
+            description: 'The server took too long to respond. Please try again.'
+          }
+        }));
       } else if (status === 503 || status === 502) {
         console.error('Backend service unavailable:', detail);
         window.dispatchEvent(new CustomEvent('probare:toast', {
