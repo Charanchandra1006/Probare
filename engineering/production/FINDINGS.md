@@ -1,0 +1,111 @@
+# Probare finding ledger
+
+**Hold broad release. M01 and M02 are urgent.** Source review at `22fc4932fe7c724f2dafa2fd0424bc4060f25c0e` on `optimization/probare-production`. The deployment revision is unknown. See the [baseline](BASELINE.md), [inventory](INVENTORY.md), [gate definitions](TEST_PLAN.md) and [pending owner decisions](POLICY_DECISIONS.md).
+
+## Reading the register
+
+The first table reconciles the master register with this SHA. Confirmed means the described source behavior is present. It does not imply exploitation. Partial identifies specific existing improvements or local evidence with outstanding criteria. Blocked identifies facts that require operational evidence. All rows have static source evidence. Explicit measurements are local. Gate references describe outstanding tests unless the baseline records a result.
+
+All rows share these fields for Prompt 0. Owner assignment and residual-risk signoff are pending. No fix, PR, commit, migration, deployment, accepted-risk expiry or change in application behavior. The evidence and isolated runner are the only additions. The baseline is the before result. After is unmeasured. Rollback consists of stopping this lab and setting aside just the phase files. No application or data rollback is required. Future closures must record owner, approval, change SHA, passing tests, after result, residual risk and data-safe rollback in the relevant row. Keep any approved access restrictions in force.
+
+Locations are relative to `backend/app` unless rooted at backend, frontend or the repository. R means `backend/app/api/v1/routers`, S means `backend/app/services`, F means `frontend/src`. The phase column records roadmap placement only.
+
+| Master and priority | Phase | Source IDs | Status | Finding and current source | Evidence and risk | Verification remaining |
+|---|---|---|---|---|---|---|
+| M01 P0 | 1A | A01 | confirmed | **Role grants** — R/admin.py:44-100, api/v1/api.py:22 | An authenticated caller can write a recognized role. The project is tenant-bound, the target lookup is by ID only. Placeholder creation and commit have no explicit grant check or grant audit. | Urgent. G1 must prove denied writes leave users, memberships and audit state intact and authorized changes are attributable. |
+| M02 P0 | 1B | A02, SEC-01 | confirmed | **Project roles** — S/auth_service.py:267-377, api/deps/auth.py:220-257, R/projects.py:187-203 | The resolver unions project and user roles before deriving permissions. Project membership and permission are tested separately. The project update checks the union. | Urgent. G1 must cover different roles on sibling projects and prevent inherited authority on reads, writes, derived data and jobs. |
+| M03 P0 | 1B | A03, SEC-02 | confirmed | **Identity lifecycle** — S/auth_service.py:58-158,182-252,289-325 | Shared onboarding, email-based association, privileged defaults and automatic restoration of missing memberships can undermine revocation. | G1 needs approved identity binding, concurrent first login, final-membership removal and recovery tests. |
+| M04 P0 | 1B | A03, SEC-03 | confirmed | **Token validation** — api/deps/auth.py:42-66,129-145, R/auth.py:26-55 | Clerk issuer selects JWKS. Neither inspected Clerk decode passes issuer or requires expiry. Both disable audience checks. Entra issuer depends on tenant config. A03 overstates Clerk issuer enforcement. | G1 requires approved web and desktop claim contracts, invalid claim, rotation, revoke and outage tests. |
+| M05 P0 | 1B | A04, SEC-04 | confirmed | **Reports and audit** — R/reports.py:136-178, S/reporting_service.py:143-158,227,265, R/audit.py:121-176 | Immediate template lookup includes project. Queued lookup and run status use tenant and ID. Membership alone does not reproduce the event row filter. Audit responses include actor details. | G1 and G4 must check sibling templates, delayed access, exact row sets and field redaction. |
+| M06 P1 | 1B | A05 | confirmed | **Calibration** — R/calibrations.py:129-186,249-321,360-369 | Session data contains peer evaluations and the submission path accepts a participant identifier. Attribution and blind review are at risk. | G1 needs two reviewers, facilitator, reveal, variance, consensus and override scenarios. |
+| M07 P1 / P0 if exposed | 1B | A09 | confirmed | **Graph notifications** — R/microsoft_integrations.py:43-63, workers/inbox_worker.py:79-105 | Client-state validation depends on a configured secret. Mapping uses external ID. The deployed integration mode is unknown. | G1 needs approved handshake, missing state, subscription ownership, tenant crossing, replay and disabled-provider tests. |
+| M08 P0 | 1B | A21, SEC-05 | confirmed | **Client isolation** — F/App.tsx:192-199, F/context/QEMSContext.tsx:89-93,162-196, F/services/api/client.ts:5-39 | Shared client and project-resolver state. Notifications include the user ID but events, taxonomy and several other keys omit identity. | G5 must exercise logout, in-place switch, revocation and late requests during project changes. |
+| M09 P0 for fresh release | 2A | A06, OPS-01 | partial | **Fresh release** — render.yaml:15-22,59-80, core/config.py:63,97-107, backend/Dockerfile:25-31 | Production rejects the default mock Graph mode. Blueprint omits its override and a release migration command. Both isolated migration paths passed. | G2 still needs a synthetic production-mode image, missing-config refusal, once-only migration and compatible rollback. |
+| M10 P1 | 2A | A11, OPS-01 | confirmed | **Image context** — backend/Dockerfile:1-17, docker-compose.yml:73-82 | The image copies the backend context without a tracked backend ignore file or USER directive. Historical image contents are unknown. | G2 needs an inert exclusion canary, layer and UID checks, pinned clean build and separate development context. |
+| M11 P1 / P0 if disclosure confirmed | 2A | A13, REL-02 | confirmed | **Failure disclosure** — main.py:149-163, S/evidence_service.py:189-194, S/rag_service.py:225-244, integrations/ai/gemini_provider.py:185-256,303 | Readiness and upload failures can expose exception text. Provider URLs and diagnostics can carry sensitive values. No live disclosure established. | G2 must verify synthetic markers absent from client, log and trace sinks while correlation survives. |
+| M12 P1 | 2A | A12, REL-02 | partial | **Traffic and proxy limits** — api/middleware/resilience.py:13-44, api/deps/rate_limiter.py:11-27,37-58,93-101,144, backend/Dockerfile:30-31 | Atomic Lua TTL handling, hashed actor keys and local pruning now exist. Content-Length only, forwarding trust and origin policy still need ingress evidence. | G2 needs streamed limits, trusted proxy attribution, multi-worker failover, fallback memory, CORS and quota checks. |
+| M13 P1 | 2A, maintain through 9 | A23, OPS-01, UI-02 | partial | **Dependency and release gates** — backend/requirements.txt:1-22, frontend/package.json:7-17,29-63 | Clean installations work here. Python dependencies mostly have floors, both Clerk packages and duplicate Vite declarations remain. No tracked CI gate. Pytest is red. | G2 needs deterministic resolution, real lint, browser, image, migration and release checks with required failure handling. |
+| M14 P0 | 3 | A07, INT-01 | confirmed | **Concurrent updates** — S/quality_event_service.py:416-442, R/quality_events.py:374-388 | Version is checked and incremented in memory. Missing expected version falls back to the loaded value. One successful PATCH does not exercise contention. | G3 needs independent PostgreSQL writers, one success and one 409, no lost effect, atomic history/outbox and legacy coverage. |
+| M15 P0 | 3 | A15, INT-02 | confirmed | **Code allocation** — S/quality_event_service.py:126-141, R/projects.py:64-76, R/calibrations.py:49-60 | QE, PRJ and CAL identifiers scan existing codes for maxima. Unique constraints cannot guarantee both concurrent requests succeed. | G3 needs concurrency and legacy/null code fixtures, an approved scope and gap rule and stable labels. |
+| M16 P1 | 3 | A16, INT-03 | confirmed | **Replay handling** — S/workflow_service.py:192-230,288-295, R/quality_events.py:37-56, F/services/api/client.ts:80-92 | Workflow lookup precedes result persistence. Actor scope is absent from the observed key. Creation does not consume the header. Client can regenerate keys. | G3 needs parallel replay, changed payload, actor isolation, expiry and crash retry tests. |
+| M17 P1 | 3, 4 | INT-03, A08 | confirmed | **Notification intent** — R/quality_events.py:136-169,386-417 | Event commit precedes notification handling. A successful mock outbox dispatch cannot rule out a loss before enqueue. | G3 and G4 must interrupt after commit and reconcile one visible notification across retries. |
+| M18 P1 | 4 | A08, A17, REL-03, AI-01 | confirmed | **Accepted jobs** — R/reports.py:136-158, R/bulk.py:68-102, S/reporting_service.py:284-335, core/scheduler.py:169-181 | Bulk and report submission use process-local background tasks. No durable reclaim job is registered. SOP ingestion is inline. | G4 needs crash/reclaim at every boundary, private artifacts, bounded retry and preserved 202/run identifiers. |
+| M19 P1 | 4 | A19, REL-01 | confirmed | **Lease ownership** — core/scheduler.py:54-114,133-181, main.py:40-48 | Hostname identifies a lease. Renewal loss breaks the renewer while work can continue. Worker row claims remain useful. | G4 needs real Redis expiry and two overlapping workers, fencing, recovery, duplicate-effect and backlog evidence. |
+| M20 P1 | 4 | A19, PERF-02, REL-02 | partial | **Pool and readiness** — core/database.py:25-33, main.py:109-163, render.yaml:4-5,21-22,49-58 | Pool tuning now includes pre-ping and recycle. Nominal 60 connections per two-process replica before other consumers. Readiness probes storage and treats a Supabase 404 as healthy. Limits unknown. | G4 needs confirmed budgets, wait distribution, missing-bucket, Redis outage and stale connection cases. See health failures. |
+| M21 P1 | 3, 8 | OPS-02, A04 | blocked | **Audit immutability** — models/integration.py:6-16, repositories/audit_repository.py:6, backend/alembic/versions/14ef95dc8611_initial_schema_phase_1.py:1 | Audit records exist. No explicit insert-only grants or immutability triggers found in the revision tree. Actual app-role privileges and retention are unknown. | G3 and G6 require separate runtime/migration principals, denied changes to history, allowed inserts and post-restore integrity. |
+| M22 P1 | 5 | A14, DATA-01 | confirmed | **Pagination and derived counts** — F/services/api/events.ts:91-102, F/components/dashboard/CommandCenter.tsx:66-75, S/quality_event_service.py:105-120, R/quality_events.py:253-264,305-312 | Client discards page metadata. Timestamp-only traversal returned 982 of 1,000 tied rows. Natural-language search saw 25 high-severity rows against 250 in SQL. | Measured by sample. G4 requires complete traversal, scope, filters, search, dashboard and drill-down parity at all profiles. |
+| M23 P1 | 5 | DATA-02 | confirmed | **List hydration** — S/quality_event_service.py:104-124,191-254,395-412 | Count and batch hydration include evidence, child workflows and history on a list page. The 1k profile returned 130,312 bytes and used 14 SQL executions. | Measured by sample. G4 needs plans, SQL, p95, bytes and unchanged detail, history and access. |
+| M24 P1 | 5 | DATA-03 | confirmed | **SLA drift** — F/services/api/events.ts:40-44,76-79, S/sla_service.py:64-101, S/quality_event_service.py:398-399 | Frontend invents a 48-hour missing deadline and recomputes status. Four service tests fail, including constructor and threshold discrepancies. | G3 needs an owner-approved clock and unknown, paused, closed and boundary cases. Helper assertions cannot settle policy. |
+| M25 P1 | 6 | A17, AI-01 | confirmed | **SOP retrieval cost** — S/rag_service.py:75-129,253-320,410-497, R/rag.py:81-126 | Request-time table checks, synchronous parsing, inline embeddings and all scoped rows ranked in Python. Local sample is one labeled query. | G4 needs bounded extraction, repeated corpus tests, RSS, ranking and citation quality, indexing recovery and real approved cost evidence. |
+| M26 P1 | 6 | AI-02 | confirmed | **SOP provenance** — S/rag_service.py:295-338,399-407 | Archival may fail without preventing indexing. Document-level model metadata can reflect only the last batch. Deletion is best effort. | G4 needs archive and delete failure, mixed model, reindex, orphan, version and citation tests. |
+| M27 P1 | 6 | A18, REL-03 | confirmed | **Buffered exports** — S/reporting_service.py:143-158,223-258,301-323, R/reports.py:130-134 | Rows and CSV bytes are accumulated before streaming. Untrusted text reaches the spreadsheet consumer. | G4 needs bounded RSS under concurrent traffic, exact authorized counts, inert formula text, JSON fidelity, expiry and interrupted export tests. |
+| M28 P1 | 6 | A24, AI-01, AI-02, REL-02 | confirmed | **AI admission** — S/ai_capability_service.py:97-112, S/rag_service.py:216-244 | Counting earlier invocations does not reserve remaining capacity. One mock classification and local retrieval establish no provider cost or privacy guarantees. | G4 needs concurrent cap checks, fallback, minimization, grounded suggestions, human review and billing reconciliation. |
+| M29 P2 | 7 | A20, PERF-01, UI-01 | confirmed | **Web startup** — F/App.tsx:9-23, frontend/vite.config.ts:25-33, F/context/QEMSContext.tsx:162-196, F/components/common/StatusBar.tsx:54 | Eager imports, recurring fetches and a measured 384,285-byte chart preload. User traffic is unknown. | G5 needs cold and warm vitals, render cost, request rates, role journeys and deep-link parity on fixed profiles. |
+| M30 P2 | 7 | A23, UI-01, UI-02 | confirmed | **UI maintainability** — F/context/QEMSContext.tsx:25-72,443-465, F/components/events/ErrorDetailWorkspace.tsx:1, frontend/package.json:7-17 | Broad context and large workspaces. The lint command checks types. The only tracked frontend test script covers helpers. | G5 needs component, contract, real lint, role-based browser and render regression checks. |
+| M31 P2 | 7 | A22, UI-01 | confirmed | **Accessible overlays** — F/components/entry/NewErrorModal.tsx:531-565, F/components/common/CommandPalette.tsx:148-170, frontend/electron/main.ts:9-14 | Inspected overlays lack explicit dialog semantics. Autofocus does not establish containment or restoration. Runtime accessibility unverified. | G5 needs keyboard, screen reader, focus return, zoom, contrast, smaller layout and shortcut checks. |
+| M32 P1 / P0 if unsafe desktop shipped | 2B | A10, DESK-01 | confirmed | **Desktop trust** — frontend/electron/main.ts:9-46,75-150, frontend/electron/preload.ts:3-27, frontend/electron/auth.ts:20-55 | Sandbox and context isolation exist. Privileged handlers have no visible sender validation and session storage can fall back to plaintext. Shipping status unknown. | G5 needs IPC and navigation boundaries, encryption, sign-in and signed clean Windows install, upgrade and rollback evidence. |
+| M33 P1 | 0, 2A, 4, 6, 8 | A24, PERF-02, REL-01, AI-01 | partial | **Measurement and operations** — api/middleware/__init__.py:23-43, core/logging.py:20-35, core/scheduler.py:169-181 | Correlation and timing exist. Phase 0 added isolated SQL, response, CPU, RSS, acquisition, queue and mock call observations. No deployed usage, alert or billing evidence. | G4 and G6 need distributions, sustained load, queue health, alert ownership, fault drills, privacy controls and spend reconciliation. |
+| M34 P1 | 0, 8, 9 | A24, OPS-02, OPS-01 | blocked | **Recovery and continuity** — render.yaml:1-16, backend/alembic/env.py:41-59, models/integration.py:6-16 | Prior-schema marker survived the synthetic upgrade. This is not a backup restore. No authorized retention, PITR, artifact recovery, cost or production revision evidence. | G6 needs approved backups and timed isolated recovery across data, objects, checksums, jobs, audit and prior compatible app. |
+| M35 P2 | 8 | A25, UI-02, OPS-01 | confirmed | **Documentation and claims** — README.md:35,39,53,73,93, frontend/vite.config.ts:6-13 | Token-saving and blind-review claims exceed the available evidence. Python prerequisites differ and install guidance is mutable. Normal Vite build worked. | G2 and G6 require reproduced clean CI and Windows instructions, accurate release and operational runbooks and measured claims. |
+
+## Source closure index
+
+Earlier IDs refer to the 23 findings at bec29420 and A IDs to the 25 findings at 22fc4932. All 48 remain open across 76 source-to-master relationships. Every linked row and its roadmap acceptance criterion must be satisfied before source closure. Original severity is distinct from release priority.
+
+| Original ID | Original severity | All required masters |
+|---|---|---|
+| A01 | Critical | M01 |
+| A02 | Critical | M02 |
+| A03 | High | M03, M04 |
+| A04 | High | M05, M21 |
+| A05 | High | M06 |
+| A06 | High | M09 |
+| A07 | High | M14 |
+| A08 | High | M17, M18 |
+| A09 | High | M07 |
+| A10 | High | M32 |
+| A11 | High | M10 |
+| A12 | High | M12 |
+| A13 | High | M11 |
+| A14 | Medium | M22 |
+| A15 | Medium | M15 |
+| A16 | Medium | M16 |
+| A17 | Medium | M18, M25 |
+| A18 | Medium | M27 |
+| A19 | Medium | M19, M20 |
+| A20 | Medium | M29 |
+| A21 | Medium | M08 |
+| A22 | Medium | M31 |
+| A23 | Medium | M13, M30 |
+| A24 | Medium | M28, M33, M34 |
+| A25 | Low | M35 |
+| AI-01 | P1 | M18, M25, M28, M33 |
+| AI-02 | P1 | M26, M28 |
+| DATA-01 | P1 | M22 |
+| DATA-02 | P1 | M23 |
+| DATA-03 | P1 | M24 |
+| DESK-01 | P1 | M32 |
+| INT-01 | P0 | M14 |
+| INT-02 | P0 | M15 |
+| INT-03 | P1 | M16, M17 |
+| OPS-01 | P1 | M09, M10, M13, M34, M35 |
+| OPS-02 | P1 | M21, M34 |
+| PERF-01 | P1 | M29 |
+| PERF-02 | P1 | M20, M33 |
+| REL-01 | P1 | M19, M33 |
+| REL-02 | P1 | M11, M12, M20, M28 |
+| REL-03 | P1 | M18, M27 |
+| SEC-01 | P0 | M02 |
+| SEC-02 | P0 | M03 |
+| SEC-03 | P0 | M04 |
+| SEC-04 | P0 | M05 |
+| SEC-05 | P0 | M08 |
+| UI-01 | P2 | M29, M30, M31 |
+| UI-02 | P2 | M13, M30, M35 |
+
+## Additional observations needing review
+
+- M02 and M09. `R/admin_sla.py:37-65,77` and `R/admin_taxonomy.py:51-60,70,89,108` use current-user dependencies and tenant-bound writes. No grant-specific dependency is visible on those routes. Confirm intended administrative capability and include them in G1. No live request or new grant policy.
+- M04. The registration handler repeats a separate decode path. Include it when verifying provider claims. The earlier audit's issuer caveat agrees with the inspected call sites.
+- M22. The search service receives the first 100 events before ranking. The shortfall reproduced separately from the frontend and from the cursor gap.
+- M13, M20, M21 and M24. The failed baseline checks are tracked in BASELINE.md. A different denial code does not establish unauthorized data access. Reconcile the contract before changing code or tests.
