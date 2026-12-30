@@ -207,26 +207,27 @@ async def test_idor_cross_project_access(security_data):
     assert "PROJECT_ACCESS_DENIED" in response.text
 
 @pytest.mark.asyncio
-async def test_jwt_security():
-    """
-    Test PyJWT rejection of invalid tokens via EntraOIDCProvider (unit-level)
-    """
-    from app.api.deps.auth import EntraOIDCProvider
-    from fastapi import Request
-    
-    provider = EntraOIDCProvider()
-    
-    # Test malformed
-    with pytest.raises(Exception) as exc:
-        await provider.authenticate(None, "invalid.token.here", None)
-    assert "401" in str(exc.value)
-    
-    # Test forged signature
-    forged_token = jwt.encode({"sub": "123", "tid": "456"}, "secret", algorithm="HS256")
-    with pytest.raises(Exception) as exc:
-        await provider.authenticate(None, forged_token, None)
-    assert "401" in str(exc.value)
-    
+async def test_jwt_security(monkeypatch):
+    """Reject malformed and forged tokens on the configured Entra path before discovery."""
+    from uuid import uuid4
+    from app.api.deps.auth import get_auth_provider
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(settings, "AUTH_PROVIDER", "entra")
+    monkeypatch.setattr(settings, "MICROSOFT_TENANT_ID", str(uuid4()))
+    monkeypatch.setattr(settings, "ENTRA_TOKEN_VERSION", "2.0")
+    monkeypatch.setattr(settings, "ENTRA_API_AUDIENCE", str(uuid4()))
+    monkeypatch.setattr(settings, "ENTRA_AUTHORIZED_CLIENTS", [str(uuid4())])
+    monkeypatch.setattr(settings, "ENTRA_API_SCOPE", "access")
+    provider = get_auth_provider()
+    forged = jwt.encode({"sub": "123", "tid": "456"}, b"x" * 32,
+                        algorithm="HS256", headers={"kid": "one"})
+    for token in ("invalid.token.here", forged):
+        with pytest.raises(HTTPException) as exc:
+            await provider.authenticate(None, token, None)
+        assert exc.value.status_code == 401
+
+
 @pytest.mark.asyncio
 async def test_error_information_leak(security_data):
     """

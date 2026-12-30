@@ -6,7 +6,7 @@ export const Register: React.FC = () => {
   return (
     <AuthLayout
       title="Create an account"
-      subtitle="Register to access the Probare Platform"
+      subtitle="After signup, an administrator must approve your Probare account."
     >
       <div className="w-full">
         <SignUp 

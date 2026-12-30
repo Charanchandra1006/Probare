@@ -95,7 +95,7 @@ async def assign_user_role(
     # first grants even though project_members has no unique (project_id, user_id) key.
     accounts = await session.execute(
         select(User.id, User.name, User.email)
-        .where(User.tenant_id == tenant_id, User.id.in_((actor_id, req.user_id)))
+        .where(User.tenant_id == tenant_id, User.disabled.is_(False), User.id.in_((actor_id, req.user_id)))
         .order_by(User.id).with_for_update()
     )
     existing = {

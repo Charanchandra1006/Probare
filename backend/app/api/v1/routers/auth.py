@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
-from app.api.deps.auth import get_current_user, get_auth_provider, ClerkAuthProvider
+from app.api.deps.auth import get_current_user
+from app.core.config import settings
 from app.schemas.auth import AuthContext
 
 router = APIRouter()
@@ -14,7 +15,7 @@ async def get_me(current_user: AuthContext = Depends(get_current_user)):
 
 @router.post("/register")
 async def register_user(current_user: AuthContext = Depends(get_current_user)):
-    """Existing mappings only until an explicit enrollment flow is available."""
-    if not isinstance(get_auth_provider(), ClerkAuthProvider):
+    """Compatibility acknowledgement only. Enrollment is operator-controlled."""
+    if settings.AUTH_PROVIDER != "clerk":
         raise HTTPException(status_code=400, detail="Registration is only supported for Clerk currently")
     return {"message": "User already mapped"}

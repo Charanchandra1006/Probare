@@ -268,7 +268,8 @@ async def get_project_users(
     result = await session.execute(
         select(User.id, User.name, User.email, roster.c.project_role)
         .join(roster, roster.c.user_id == User.id)
-        .where(User.tenant_id == auth_context.qems_tenant_id, roster.c.project_role.in_(ALLOWED_ROLE_SET))
+        .where(User.tenant_id == auth_context.qems_tenant_id, User.disabled.is_(False),
+               roster.c.project_role.in_(ALLOWED_ROLE_SET))
         .order_by(User.name, User.id)
     )
     return [dict(row) for row in result.mappings()]

@@ -47,7 +47,7 @@ async def memberships(db: AsyncSession, tenant: str, actor: str, project=None):
     stmt = (select(ProjectMember.project_id, ProjectMember.role)
             .join(Project, Project.id == ProjectMember.project_id)
             .join(User, User.id == ProjectMember.user_id)
-            .where(Project.tenant_id == tenant, User.tenant_id == tenant, User.id == actor)
+            .where(Project.tenant_id == tenant, User.tenant_id == tenant, User.id == actor, User.disabled.is_(False))
             .order_by(ProjectMember.created_at, ProjectMember.project_id))
     if project is not None:
         stmt = stmt.where(Project.id == project).with_for_update(read=True)
@@ -62,7 +62,7 @@ async def tenant_access(db, auth, capability):
     roles = (await db.scalars(
         select(Role.name).join(UserRole, UserRole.role_id == Role.id)
         .join(User, User.id == UserRole.user_id)
-        .where(User.id == auth.qems_user_id, User.tenant_id == auth.qems_tenant_id,
+        .where(User.id == auth.qems_user_id, User.disabled.is_(False), User.tenant_id == auth.qems_tenant_id,
                Role.tenant_id == auth.qems_tenant_id, Role.name == ADMIN)
         .with_for_update(read=True)
     )).all()
@@ -146,7 +146,7 @@ def visible_event_ids(tenant, actor, project=None):
             .join(ProjectMember, ProjectMember.project_id == Project.id)
             .join(User, User.id == ProjectMember.user_id)
             .where(QualityEvent.tenant_id == tenant, Project.tenant_id == tenant,
-                   User.tenant_id == tenant, User.id == actor, Project.id.in_(unique),
+                   User.tenant_id == tenant, User.id == actor, User.disabled.is_(False), Project.id.in_(unique),
                    ProjectMember.role.in_(ALLOWED_ROLE_SET),
                    or_(ProjectMember.role.in_(REVIEWERS), QualityEvent.employee_id == actor,
                        QualityEvent.owner_id == actor, QualityEvent.created_by_id == actor)))

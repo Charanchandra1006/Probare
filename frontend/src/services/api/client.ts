@@ -55,8 +55,8 @@ apiClient.interceptors.request.use(
         if (token) {
           config.headers['Authorization'] = `Bearer ${token}`;
         }
-      } catch (err) {
-        console.error("Failed to fetch Clerk token", err);
+      } catch {
+        throw new Error("Session unavailable. Please sign in again.");
       }
     } else {
       // Fallback for development if Clerk is not yet mounted or not configured
@@ -106,9 +106,11 @@ apiClient.interceptors.response.use(
       const status = error.response.status;
       const detail = error.response.data?.detail || error.message;
       if (status === 401) {
-        console.error('Unauthorized access - redirecting to login.');
+        console.error('Unauthorized access.');
         // Dispatch event so the app can redirect to login
-        window.dispatchEvent(new CustomEvent('probare:unauthorized'));
+        if (error.config?.url !== '/auth/me') {
+          window.dispatchEvent(new CustomEvent('probare:unauthorized'));
+        }
       } else if (status === 403) {
         console.error('Permission denied:', detail);
         window.dispatchEvent(new CustomEvent('probare:toast', {

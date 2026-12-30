@@ -45,6 +45,13 @@ class Settings(BaseSettings):
     CLERK_PUBLISHABLE_KEY: str | None = None
     CLERK_SECRET_KEY: str | None = None
     CLERK_ISSUER_URL: str | None = None
+    CLERK_AUTHORIZED_PARTIES: list[str] = []
+    CLERK_ALLOW_ELECTRON_LOOPBACK: bool = False
+    CLERK_AUDIENCE: str | None = None
+    ENTRA_TOKEN_VERSION: str | None = None
+    ENTRA_AUTHORIZED_CLIENTS: list[str] = []
+    ENTRA_API_SCOPE: str | None = None
+    ENTRA_API_AUDIENCE: str | None = None
 
     AI_PROVIDER: str = "gemini"
     AI_API_KEY: str | None = None

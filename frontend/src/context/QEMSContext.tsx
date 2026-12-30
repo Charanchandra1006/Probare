@@ -1,3 +1,4 @@
+import { SignOutButton } from '@clerk/clerk-react';
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -86,7 +87,7 @@ const validateStateTransition = (event: QualityEvent, targetStatus: QualityStatu
 export const QEMSProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const queryClient = useQueryClient();
 
-  const { data: sessionData } = useQuery({
+  const { data: sessionData, error: sessionError, refetch: retrySession } = useQuery({
     queryKey: ['auth', 'me'],
     queryFn: authApi.getMe,
     retry: false
@@ -438,6 +439,22 @@ export const QEMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     team: sessionData?.roles?.[0] || 'Operations',
     avatar: (sessionData?.user_name || 'SU').substring(0, 2).toUpperCase()
   };
+
+  if (sessionError) {
+    const status = (sessionError as { response?: { status?: number } }).response?.status;
+    return (
+      <main className="mx-auto mt-24 max-w-md space-y-4 p-6 text-center">
+        <h1 className="text-xl font-bold">Unable to open Probare</h1>
+        <p role="alert">{status === 403
+          ? 'Ask your administrator to verify your account and approve access.'
+          : status === 401 ? 'Please sign out and sign in again.'
+          : 'Sign-in is unavailable. Retry shortly or contact your administrator.'}</p>
+        <button className="mr-4 underline" onClick={() => void retrySession()}>Retry</button>
+        <SignOutButton redirectUrl="/login"><button className="underline">Sign out</button></SignOutButton>
+      </main>
+    );
+  }
+  if (!sessionData) return <p role="status">Checking account access…</p>;
 
   return (
     <QEMSContext.Provider value={{

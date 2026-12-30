@@ -1,4 +1,3 @@
-from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from app.models.core import User, Role, UserRole
@@ -9,56 +8,12 @@ class AuthService:
     """Read existing identity mappings and legacy session display hints."""
 
     @classmethod
-    async def fetch_clerk_profile(cls, provider_subject: str) -> tuple[Optional[str], Optional[str]]:
-        """Fetch real email and full name from Clerk Backend API when JWT claims omit them."""
-        from app.core.config import settings
-        if not settings.CLERK_SECRET_KEY or not provider_subject or not provider_subject.startswith("user_"):
-            return None, None
-        import httpx
-        try:
-            async with httpx.AsyncClient(timeout=8.0) as client:
-                resp = await client.get(
-                    f"https://api.clerk.com/v1/users/{provider_subject}",
-                    headers={"Authorization": f"Bearer {settings.CLERK_SECRET_KEY}"},
-                )
-            if resp.status_code != 200:
-                return None, None
-            data = resp.json()
-            emails = data.get("email_addresses") or []
-            primary_id = data.get("primary_email_address_id")
-            email = next(
-                (e.get("email_address") for e in emails if e.get("id") == primary_id and e.get("email_address")),
-                emails[0].get("email_address") if emails else None,
-            )
-            raw_name = " ".join(
-                p for p in [data.get("first_name"), data.get("last_name")] if p
-            )
-            full_name = " ".join(raw_name.split()).strip() or data.get("username")
-            return email, full_name
-        except Exception:
-            return None, None
-    
-    @classmethod
-    async def get_user_by_identity(
-        cls,
-        session: AsyncSession,
-        provider: str,
-        provider_subject: str
-    ) -> Optional[User]:
-        from app.models.core import UserIdentity
-        result = await session.execute(
-            select(User)
-            .join(UserIdentity, UserIdentity.user_id == User.id)
-            .filter(UserIdentity.provider == provider, UserIdentity.provider_subject == provider_subject)
-        )
-        return result.scalar_one_or_none()
-
-    @classmethod
     async def get_auth_context(
         cls, 
         session: AsyncSession, 
         user: User, 
-        external_tenant_id: str
+        external_tenant_id: str,
+        external_subject: str | None = None
     ) -> AuthContext:
         """
         Constructs the authoritative AuthContext from the database for the given user.
@@ -117,7 +72,7 @@ class AuthService:
         return AuthContext(
             qems_user_id=user.id,
             qems_tenant_id=user.tenant_id,
-            external_subject=user.entra_id_sub or "dev-sub",
+            external_subject=external_subject or user.entra_id_sub or "dev-sub",
             external_tenant_id=external_tenant_id,
             roles=list(roles),
             permissions=list(dict.fromkeys(permissions)),

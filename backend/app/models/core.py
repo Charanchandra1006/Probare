@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Text, ForeignKey, Table
+from sqlalchemy import Boolean, DateTime, UniqueConstraint, Column, String, Text, ForeignKey, Table
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 from .base import Base, UUIDMixin, TimestampMixin, TenantMixin
@@ -18,6 +18,7 @@ class Project(Base, UUIDMixin, TimestampMixin, TenantMixin):
 
 class User(Base, UUIDMixin, TimestampMixin, TenantMixin):
     __tablename__ = "users"
+    disabled = Column(Boolean, nullable=False, server_default="false")
     email = Column(String(255), nullable=False, unique=True, index=True)
     name = Column(String(255), nullable=False)
     entra_id_sub = Column(String(255), unique=True, index=True, nullable=True) # Deprecated in favor of UserIdentity
@@ -28,6 +29,32 @@ class UserIdentity(Base, UUIDMixin, TimestampMixin):
     provider = Column(String(50), nullable=False) # e.g. "clerk", "entra"
     provider_subject = Column(String(255), nullable=False, index=True)
     # user = relationship("User", backref="identities")
+
+class IdentityBinding(Base, UUIDMixin, TimestampMixin):
+    """Only operator-reviewed bindings participate in authentication."""
+    __tablename__ = "identity_bindings"
+    tenant_id = Column(String(36), ForeignKey("tenants.id"), nullable=False)
+    user_id = Column(String(36), ForeignKey("users.id"), nullable=False)
+    provider = Column(String(16), nullable=False)
+    issuer = Column(String(255), nullable=False)
+    subject = Column(String(255), nullable=False)
+    revoked = Column(Boolean, nullable=False, server_default="false")
+    valid_after = Column(DateTime(timezone=True))
+    __table_args__ = (
+        UniqueConstraint("provider", "issuer", "subject", name="uq_identity_principal"),
+        UniqueConstraint("provider", "user_id", name="uq_identity_account"),
+    )
+
+
+class IdentityReview(Base, UUIDMixin, TimestampMixin):
+    __tablename__ = "identity_reviews"
+    tenant_id = Column(String(36), nullable=False)
+    user_id = Column(String(36), nullable=False)
+    binding_id = Column(String(36), ForeignKey("identity_bindings.id"))
+    operation = Column(String(24), nullable=False)
+    ticket = Column(String(80), nullable=False)
+    operator = Column(String(128), nullable=False)
+
 
 class Role(Base, UUIDMixin, TimestampMixin, TenantMixin):
     __tablename__ = "roles"
