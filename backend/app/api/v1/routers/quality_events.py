@@ -1,10 +1,11 @@
+from app.services.access_policy import require_member, tenant_reference
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Path, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional, List
 from datetime import datetime
 
 from app.core.database import get_db
-from app.api.deps.auth import get_current_user, require_permissions, require_project_access
+from app.api.deps.auth import require_permissions, require_project_access
 from app.schemas.auth import AuthContext
 from app.schemas.quality_event import (
     QualityEventCreate, 
@@ -70,6 +71,9 @@ async def create_quality_event(
     employee_id = explicit_evaluated_user_id or auth_context.qems_user_id
     owner_id = event_in.owner_id if is_valid_uuid(event_in.owner_id) else auth_context.qems_user_id
     
+    for user_id in {employee_id, owner_id}:
+        await require_member(session, auth_context.qems_tenant_id, project_id, user_id)
+
     # Resolve team_id by UUID or by team name, falling back to tenant default team
     team_id = event_in.team_id
     if not is_valid_uuid(team_id):
@@ -89,6 +93,8 @@ async def create_quality_event(
                 session.add(team)
                 await session.flush()
             team_id = team.id
+
+    await tenant_reference(session, auth_context, Team, team_id)
 
     # Default sub_process_id if not provided
     sub_process_id = event_in.sub_process_id or "General"
@@ -366,7 +372,7 @@ async def update_quality_event(
         session=session,
         tenant_id=auth_context.qems_tenant_id,
         project_id=project_id,
-        event_id=event_id
+        event_id=event_id, auth_context=auth_context
     )
     if not event:
         raise HTTPException(status_code=404, detail="Quality Event not found")
@@ -379,6 +385,11 @@ async def update_quality_event(
         enriched = await workflow_service.event_service.enrich_events(session, [event])
         return enriched[0]
 
+    from app.models.core import Team
+    for key in ("employee_id", "owner_id"):
+        if key in update_data:
+            await require_member(session, auth_context.qems_tenant_id, project_id, update_data[key])
+    await tenant_reference(session, auth_context, Team, update_data.get("team_id"))
     prev_employee_id = event.employee_id
     updated_event = workflow_service.event_service.update_event(
         session=session,
@@ -440,14 +451,14 @@ async def transition_quality_event(
         session=session,
         tenant_id=auth_context.qems_tenant_id,
         project_id=project_id,
-        event_id=event_id
+        event_id=event_id, auth_context=auth_context
     )
     if not event:
         raise HTTPException(status_code=404, detail="Quality Event not found")
         
-    # Roles mapped to workflow actions dynamically in real apps. 
-    # The workflow_service enforces the creator/resolver rules, we pass the actor_id
-    
+    from app.services.access_policy import allow_transition
+    await allow_transition(session, event, auth_context.qems_user_id, transition_in.target_state)
+
     updated_event = await workflow_service.transition_event(
         session=session,
         event=event,

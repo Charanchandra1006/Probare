@@ -1,3 +1,4 @@
+from app.services.access_policy import tenant_reference
 import uuid
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -6,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
 from app.core.database import get_db
-from app.api.deps.auth import get_current_user
+from app.api.deps.auth import require_tenant
 from app.schemas.auth import AuthContext
 from app.models.meta import SLAPolicy, EscalationMatrix, EscalationRule, WorkingHoursCalendar, Holiday
 
@@ -27,7 +28,7 @@ class SLAPolicyResponse(SLAPolicyCreate):
 
 @router.get("/sla-policies", response_model=List[SLAPolicyResponse])
 async def list_sla_policies(
-    auth_context: AuthContext = Depends(get_current_user),
+    auth_context: AuthContext = Depends(require_tenant("READ_SLA")),
     session: AsyncSession = Depends(get_db)
 ):
     stmt = select(SLAPolicy).filter_by(tenant_id=auth_context.qems_tenant_id, active=True)
@@ -37,11 +38,14 @@ async def list_sla_policies(
 @router.post("/sla-policies", response_model=SLAPolicyResponse, status_code=status.HTTP_201_CREATED)
 async def create_sla_policy(
     policy_in: SLAPolicyCreate,
-    auth_context: AuthContext = Depends(get_current_user),
+    auth_context: AuthContext = Depends(require_tenant("WRITE_SLA")),
     session: AsyncSession = Depends(get_db)
 ):
     from datetime import datetime, timezone
     
+    from app.models.meta import Process
+    await tenant_reference(session, auth_context, Process, policy_in.process_id)
+    await tenant_reference(session, auth_context, EscalationMatrix, policy_in.escalation_matrix_id)
     policy = SLAPolicy(
         id=str(uuid.uuid4()),
         tenant_id=auth_context.qems_tenant_id,
@@ -67,7 +71,7 @@ class EscalationMatrixResponse(EscalationMatrixCreate):
 
 @router.get("/escalation-matrices", response_model=List[EscalationMatrixResponse])
 async def list_escalation_matrices(
-    auth_context: AuthContext = Depends(get_current_user),
+    auth_context: AuthContext = Depends(require_tenant("READ_SLA")),
     session: AsyncSession = Depends(get_db)
 ):
     stmt = select(EscalationMatrix).filter_by(tenant_id=auth_context.qems_tenant_id)
@@ -77,7 +81,7 @@ async def list_escalation_matrices(
 @router.post("/escalation-matrices", response_model=EscalationMatrixResponse, status_code=status.HTTP_201_CREATED)
 async def create_escalation_matrix(
     matrix_in: EscalationMatrixCreate,
-    auth_context: AuthContext = Depends(get_current_user),
+    auth_context: AuthContext = Depends(require_tenant("WRITE_SLA")),
     session: AsyncSession = Depends(get_db)
 ):
     matrix = EscalationMatrix(

@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
-from app.api.deps.auth import get_current_user
+from app.api.deps.auth import require_tenant
 from app.schemas.auth import AuthContext
 from app.core.database import get_db
 from app.models.integration import AIModelConfiguration, AIInvocationLog
@@ -80,22 +80,13 @@ class AIInvocationLogResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Helper: require admin role
-# ---------------------------------------------------------------------------
-def _require_admin(auth: AuthContext):
-    if "System Administrator" not in auth.roles:
-        raise HTTPException(status_code=403, detail="System Administrator access required")
-
-
-# ---------------------------------------------------------------------------
-# GET /admin/ai-config — list configs for tenant
+# Tenant configuration
 # ---------------------------------------------------------------------------
 @router.get("/ai-config", response_model=List[AIConfigResponse])
 async def list_ai_configs(
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_tenant("READ_AI_CONFIG")),
     db: AsyncSession = Depends(get_db),
 ):
-    _require_admin(auth)
     stmt = select(AIModelConfiguration).filter_by(tenant_id=auth.qems_tenant_id)
     rows = (await db.execute(stmt)).scalars().all()
     return rows
@@ -107,10 +98,9 @@ async def list_ai_configs(
 @router.post("/ai-config", response_model=AIConfigResponse, status_code=status.HTTP_201_CREATED)
 async def create_ai_config(
     body: AIConfigCreate,
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_tenant("WRITE_AI_CONFIG")),
     db: AsyncSession = Depends(get_db),
 ):
-    _require_admin(auth)
     config = AIModelConfiguration(
         id=str(uuid.uuid4()),
         tenant_id=auth.qems_tenant_id,
@@ -132,14 +122,13 @@ async def create_ai_config(
 @router.patch("/ai-config/{config_id}/activate", response_model=AIConfigResponse)
 async def activate_ai_config(
     config_id: str,
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_tenant("WRITE_AI_CONFIG")),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Deactivates all other configs for the tenant first, then activates this one.
     Ensures only one active provider at a time.
     """
-    _require_admin(auth)
 
     # Deactivate all
     all_stmt = select(AIModelConfiguration).filter_by(tenant_id=auth.qems_tenant_id)
@@ -163,14 +152,13 @@ async def activate_ai_config(
 async def update_capability_flags(
     config_id: str,
     body: CapabilityFlagsUpdate,
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_tenant("WRITE_AI_CONFIG")),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Partial update — only keys present in body.flags are changed.
     Validates against the known 9 capability keys.
     """
-    _require_admin(auth)
 
     unknown = set(body.flags.keys()) - VALID_CAPABILITIES
     if unknown:
@@ -198,14 +186,13 @@ async def update_capability_flags(
 async def update_capability_caps(
     config_id: str,
     body: CapabilityCapsUpdate,
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_tenant("WRITE_AI_CONFIG")),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Partial update — only keys in body.caps are changed.
     Each cap entry: {"daily_call_cap": int, "daily_spend_cap": float}
     """
-    _require_admin(auth)
 
     unknown = set(body.caps.keys()) - VALID_CAPABILITIES
     if unknown:
@@ -234,14 +221,13 @@ async def list_invocation_logs(
     capability: Optional[str] = None,
     limit: int = 100,
     offset: int = 0,
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_tenant("READ_AI_USAGE")),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Returns the AI invocation log for the tenant — admins use this for cost
     tracking, compliance audits, and to see acceptance rates per capability.
     """
-    _require_admin(auth)
 
     stmt = select(AIInvocationLog).filter_by(tenant_id=auth.qems_tenant_id)
     if capability:
@@ -256,12 +242,12 @@ async def list_invocation_logs(
             capability=r.capability,
             provider=r.provider,
             entity_type=r.entity_type,
-            entity_id=r.entity_id,
-            response_summary=r.response_summary,
+            entity_id=None,
+            response_summary="[redacted]",
             accepted_by_user=r.accepted_by_user,
             tokens_used=r.tokens_used,
             cost_estimate=r.cost_estimate,
-            invoked_by=r.invoked_by,
+            invoked_by=None,
             created_at=r.created_at.isoformat(),
         )
         for r in rows

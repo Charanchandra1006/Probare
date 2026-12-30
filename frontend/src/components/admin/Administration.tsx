@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useQEMS } from '../../context/QEMSContext';
 import { adminApi, projectsApi, ProjectResponse, TaxonomyConfig, formatProjectId } from '../../services/api';
+import type { ProjectUser } from '../../services/api/projects';
 import { ALLOWED_USER_ROLES } from '../../types';
 import { useQueryClient } from '@tanstack/react-query';
 
@@ -58,9 +59,11 @@ export const Administration: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'projects' | 'users'>('projects');
 
   const [projects, setProjects] = useState<ProjectResponse[]>([]);
-  const [users, setUsers] = useState<any[]>([]);
-  const [projectUsers, setProjectUsers] = useState<any[]>([]);
+  const [roster, setRoster] = useState<{ project: string; rows: ProjectUser[] }>();
+  const [rosterVersion, setRosterVersion] = useState(0);
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
+
+  const projectUsers = roster?.project === selectedProjectId ? roster.rows : [];
 
   // Create Project form state
   const [newProjectName, setNewProjectName] = useState('');
@@ -87,14 +90,21 @@ export const Administration: React.FC = () => {
 
   useEffect(() => {
     loadProjects();
-    loadAllUsers();
   }, []);
 
   useEffect(() => {
-    if (selectedProjectId) {
-      loadProjectUsers(selectedProjectId);
-    }
-  }, [selectedProjectId]);
+    setRoleUserId('');
+    setOtherRoleUserId('');
+    setRoster(undefined);
+    if (!selectedProjectId) return;
+    let current = true;
+    projectsApi.getUsers(selectedProjectId).then(rows => {
+      if (current) setRoster({ project: selectedProjectId, rows });
+    }).catch(() => {
+      if (current) setRoster(undefined);
+    });
+    return () => { current = false; };
+  }, [selectedProjectId, rosterVersion]);
 
   const invalidateProjectCaches = () => {
     queryClient.invalidateQueries({ queryKey: ['myProjects'] });
@@ -110,24 +120,6 @@ export const Administration: React.FC = () => {
       if (projs.length > 0 && !selectedProjectId) {
         setSelectedProjectId(projs[0].id);
       }
-    } catch (e) {
-      console.error(e);
-    }
-  };
-
-  const loadAllUsers = async () => {
-    try {
-      const u = await adminApi.listUsers();
-      setUsers(u);
-    } catch (e) {
-      console.error(e);
-    }
-  };
-
-  const loadProjectUsers = async (pid: string) => {
-    try {
-      const pu = await projectsApi.getUsers(pid);
-      setProjectUsers(pu);
     } catch (e) {
       console.error(e);
     }
@@ -241,17 +233,18 @@ export const Administration: React.FC = () => {
   };
 
   const handleAssignRole = async () => {
-    if ((!roleUserId && !otherRoleUserId) || !selectedProjectId) return;
+    if (!roleUserId || !selectedProjectId || roster?.project !== selectedProjectId) return;
+    if (roleUserId !== 'Other' && !projectUsers.some(u => u.id === roleUserId)) return;
 
     const actualUserId = roleUserId === 'Other' ? otherRoleUserId : roleUserId;
     if (!actualUserId.trim()) {
-      addToast({ type: 'warning', title: 'Specify User', description: 'Please specify a name for the new user.' });
+      addToast({ type: 'warning', title: 'Specify User', description: 'Enter an existing user ID.' });
       return;
     }
 
     try {
-      await adminApi.assignRole(actualUserId, selectedProjectId, roleName);
-      loadProjectUsers(selectedProjectId);
+      await adminApi.assignRole(actualUserId.trim(), selectedProjectId, roleName);
+      setRosterVersion(version => version + 1);
       invalidateProjectCaches();
       addToast({ type: 'success', title: 'Role Assigned' });
     } catch {
@@ -513,17 +506,17 @@ export const Administration: React.FC = () => {
                     <option value="" disabled>
                       Select User
                     </option>
-                    {users.map((u) => (
+                    {projectUsers.filter(u => u.project_role !== 'System Administrator').map((u) => (
                       <option key={u.id} value={u.id}>
                         {u.name} ({u.email})
                       </option>
                     ))}
-                    <option value="Other">Other (Create New)</option>
+                    <option value="Other">Existing account by ID</option>
                   </select>
                   {roleUserId === 'Other' && (
                     <input
                       type="text"
-                      placeholder="Specify user name..."
+                      placeholder="Existing user ID"
                       value={otherRoleUserId}
                       onChange={(e) => setOtherRoleUserId(e.target.value)}
                       className="border border-qems-border rounded p-1.5 text-sm w-48"
@@ -534,7 +527,7 @@ export const Administration: React.FC = () => {
                     onChange={(e) => setRoleName(e.target.value)}
                     className="border border-qems-border rounded p-1.5 text-sm"
                   >
-                    {ALLOWED_USER_ROLES.map((role) => (
+                    {ALLOWED_USER_ROLES.filter(role => role !== 'System Administrator').map((role) => (
                       <option key={role} value={role}>
                         {role}
                       </option>
@@ -542,6 +535,7 @@ export const Administration: React.FC = () => {
                   </select>
                   <button
                     onClick={handleAssignRole}
+                    disabled={!roleUserId || roster?.project !== selectedProjectId}
                     className="px-4 py-1.5 bg-qems-brand text-white rounded text-sm font-medium"
                   >
                     Assign Role

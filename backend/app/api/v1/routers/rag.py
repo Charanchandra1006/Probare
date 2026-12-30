@@ -8,16 +8,17 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.schemas.auth import AuthContext
 from app.services.audit_service import AuditService
+from app.services.access_policy import PROJECT
 from app.services.quality_event_service import QualityEventService
 from app.services.rag_service import RagService
 
 router = APIRouter(prefix="/projects/{project_id}/rag", tags=["RAG Policy Advisor"])
 
-SOP_MANAGER_ROLES = {"QA Manager", "System Administrator"}
+SOP_MANAGER_ROLES = PROJECT["MANAGE_SOP"]
 
 
 def _require_sop_manager(auth: AuthContext) -> None:
-    if not any(r in SOP_MANAGER_ROLES for r in (auth.roles or [])):
+    if len(auth.roles) != 1 or auth.roles[0] not in SOP_MANAGER_ROLES:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only QA Manager or System Administrator can upload or delete project SOP documents.",
@@ -84,7 +85,7 @@ async def upload_rag_document(
     file: UploadFile = File(...),
     title: Optional[str] = Form(None),
     sop_code: Optional[str] = Form(None),
-    auth: AuthContext = Depends(require_project_access),
+    auth: AuthContext = Depends(require_permissions(["MANAGE_SOP"])),
     db: AsyncSession = Depends(get_db),
 ):
     _require_sop_manager(auth)
@@ -132,7 +133,7 @@ async def upload_rag_document(
 async def delete_rag_document(
     project_id: str = Path(...),
     document_id: str = Path(...),
-    auth: AuthContext = Depends(require_project_access),
+    auth: AuthContext = Depends(require_permissions(["MANAGE_SOP"])),
     db: AsyncSession = Depends(get_db),
 ):
     _require_sop_manager(auth)

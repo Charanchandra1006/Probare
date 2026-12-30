@@ -143,7 +143,7 @@ class SLAService:
             
         clock = SLAClock(
             id=str(uuid.uuid4()),
-            project_id=event.project_id,
+            tenant_id=event.tenant_id, project_id=event.project_id,
             quality_event_id=event.id,
             stage=stage,
             sla_policy_id=policy.id,
@@ -180,7 +180,7 @@ class SLAService:
         """
         now = datetime.now(timezone.utc)
         
-        stmt = select(SLAClock).filter_by(status="running")
+        stmt = select(SLAClock).filter_by(status="running", tenant_id=tenant_id)
         # In a real setup, we'd chunk this by tenant or fetch in batches
         clocks = (await session.execute(stmt)).scalars().all()
         
@@ -195,7 +195,7 @@ class SLAService:
         holidays = [h.holiday_date.date() for h in (await session.execute(hol_stmt)).scalars().all()]
         
         for clock in clocks:
-            policy = await session.get(SLAPolicy, clock.sla_policy_id)
+            policy = await session.scalar(select(SLAPolicy).filter_by(id=clock.sla_policy_id, tenant_id=tenant_id))
             if not policy: continue
             
             # 1. Update Elapsed Minutes
@@ -209,7 +209,7 @@ class SLAService:
                 
                 # 3. Trigger Escalations
                 if policy.escalation_matrix_id:
-                    esc_stmt = select(EscalationRule).filter_by(escalation_matrix_id=policy.escalation_matrix_id, stage=clock.stage)
+                    esc_stmt = select(EscalationRule).filter_by(tenant_id=tenant_id, escalation_matrix_id=policy.escalation_matrix_id, stage=clock.stage)
                     rules = (await session.execute(esc_stmt)).scalars().all()
                     # Trigger notification rules based on threshold_pct
                     # Here we would dispatch an Outbox event for each rule that was crossed

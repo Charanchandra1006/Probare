@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
-from app.api.deps.auth import require_project_access
+from app.api.deps.auth import require_permissions
 from app.core.database import get_db
 from app.models.calibration import (
     CalibrationCase,
@@ -65,20 +65,21 @@ async def _serialize_sessions(
     if not sessions:
         return []
 
+    tenant = sessions[0].tenant_id
     session_ids = [s.id for s in sessions]
     cases = (
-        await db.execute(select(CalibrationCase).filter(CalibrationCase.session_id.in_(session_ids)))
+        await db.execute(select(CalibrationCase).filter_by(tenant_id=tenant, project_id=project_id).filter(CalibrationCase.session_id.in_(session_ids)))
     ).scalars().all()
     participants = (
         await db.execute(
-            select(CalibrationParticipant).filter(CalibrationParticipant.session_id.in_(session_ids))
+            select(CalibrationParticipant).filter_by(tenant_id=tenant, project_id=project_id).filter(CalibrationParticipant.session_id.in_(session_ids))
         )
     ).scalars().all()
     case_ids = [c.id for c in cases]
     evaluations = (
         (
             await db.execute(
-                select(CalibrationEvaluation).filter(CalibrationEvaluation.case_id.in_(case_ids))
+                select(CalibrationEvaluation).filter_by(tenant_id=tenant, project_id=project_id).filter(CalibrationEvaluation.case_id.in_(case_ids))
             )
         )
         .scalars()
@@ -89,7 +90,7 @@ async def _serialize_sessions(
     variances = (
         (
             await db.execute(
-                select(CalibrationVariance).filter(CalibrationVariance.case_id.in_(case_ids))
+                select(CalibrationVariance).filter_by(tenant_id=tenant, project_id=project_id).filter(CalibrationVariance.case_id.in_(case_ids))
             )
         )
         .scalars()
@@ -102,7 +103,7 @@ async def _serialize_sessions(
     users_map: Dict[str, str] = {}
     roles_map: Dict[str, str] = {}
     if user_ids:
-        for u in (await db.execute(select(User).filter(User.id.in_(user_ids)))).scalars().all():
+        for u in (await db.execute(select(User).filter(User.tenant_id == tenant, User.id.in_(user_ids)))).scalars().all():
             users_map[u.id] = u.name
         for pm in (
             await db.execute(
@@ -119,7 +120,7 @@ async def _serialize_sessions(
         for qid, ev_num, qtitle in (
             await db.execute(
                 select(QualityEvent.id, QualityEvent.event_number, QualityEvent.title).filter(
-                    QualityEvent.id.in_(qe_ids)
+                    QualityEvent.tenant_id == tenant, QualityEvent.project_id == project_id, QualityEvent.id.in_(qe_ids)
                 )
             )
         ).all():
@@ -173,7 +174,7 @@ async def _serialize_sessions(
 @router.get("")
 async def list_calibrations(
     project_id: str,
-    auth: AuthContext = Depends(require_project_access),
+    auth: AuthContext = Depends(require_permissions(["CALIBRATE"])),
     db: AsyncSession = Depends(get_db),
 ):
     """List calibration sessions with participant scores, readable codes, and variance analysis."""
@@ -190,7 +191,7 @@ async def list_calibrations(
 async def create_calibration(
     project_id: str,
     body: CalibrationCreateRequest,
-    auth: AuthContext = Depends(require_project_access),
+    auth: AuthContext = Depends(require_permissions(["MANAGE_CALIBRATION"])),
     db: AsyncSession = Depends(get_db),
 ):
     """Create a new blind calibration session for the project."""
@@ -216,6 +217,8 @@ async def create_calibration(
     await db.flush()
 
     if body.sampleCaseId:
+        from app.services.access_policy import scoped_event
+        await scoped_event(db, auth, project_id, body.sampleCaseId)
         case_obj = CalibrationCase(
             id=str(uuid.uuid4()),
             tenant_id=auth.qems_tenant_id,
@@ -225,7 +228,7 @@ async def create_calibration(
         )
         db.add(case_obj)
 
-    pms = (await db.execute(select(ProjectMember).filter_by(project_id=project_id))).scalars().all()
+    pms = (await db.execute(select(ProjectMember).join(User, User.id == ProjectMember.user_id).where(ProjectMember.project_id == project_id, User.tenant_id == auth.qems_tenant_id))).scalars().all()
     if body.participantIds:
         allowed_ids = {pm.user_id for pm in pms}
         participant_ids = [uid for uid in body.participantIds if uid in allowed_ids] or [auth.qems_user_id]
@@ -252,10 +255,12 @@ async def submit_calibration_score(
     session_id: str,
     user_id: str,
     body: CalibrationScoreRequest,
-    auth: AuthContext = Depends(require_project_access),
+    auth: AuthContext = Depends(require_permissions(["CALIBRATE"])),
     db: AsyncSession = Depends(get_db),
 ):
     """Submit an evaluator's blind score and recalculate calibration variance."""
+    from app.services.access_policy import require_member
+    await require_member(db, auth.qems_tenant_id, project_id, user_id)
     sess = (
         await db.execute(
             select(CalibrationSession).filter_by(
@@ -267,7 +272,7 @@ async def submit_calibration_score(
         raise HTTPException(status_code=404, detail="Calibration session not found")
 
     case_obj = (
-        await db.execute(select(CalibrationCase).filter_by(session_id=session_id, project_id=project_id))
+        await db.execute(select(CalibrationCase).filter_by(session_id=session_id, project_id=project_id, tenant_id=auth.qems_tenant_id))
     ).scalars().first()
     if not case_obj:
         case_obj = CalibrationCase(
@@ -283,7 +288,7 @@ async def submit_calibration_score(
     part = (
         await db.execute(
             select(CalibrationParticipant).filter_by(
-                session_id=session_id, user_id=user_id, project_id=project_id
+                session_id=session_id, user_id=user_id, project_id=project_id, tenant_id=auth.qems_tenant_id
             )
         )
     ).scalars().first()
@@ -300,7 +305,7 @@ async def submit_calibration_score(
 
     ev = (
         await db.execute(
-            select(CalibrationEvaluation).filter_by(participant_id=part.id, case_id=case_obj.id)
+            select(CalibrationEvaluation).filter_by(tenant_id=auth.qems_tenant_id, project_id=project_id, participant_id=part.id, case_id=case_obj.id)
         )
     ).scalars().first()
     if ev:
@@ -322,16 +327,16 @@ async def submit_calibration_score(
     await db.flush()
 
     all_parts = (
-        await db.execute(select(CalibrationParticipant).filter_by(session_id=session_id, project_id=project_id))
+        await db.execute(select(CalibrationParticipant).filter_by(session_id=session_id, project_id=project_id, tenant_id=auth.qems_tenant_id))
     ).scalars().all()
     all_evals = (
-        await db.execute(select(CalibrationEvaluation).filter_by(case_id=case_obj.id, submitted=True))
+        await db.execute(select(CalibrationEvaluation).filter_by(tenant_id=auth.qems_tenant_id, project_id=project_id, case_id=case_obj.id, submitted=True))
     ).scalars().all()
     scores = [e.score for e in all_evals if e.score is not None]
     avg_score = round(sum(scores) / len(scores), 1) if scores else body.score
     variance = round((max(scores) - min(scores)), 1) if len(scores) > 1 else 0.0
 
-    var_obj = (await db.execute(select(CalibrationVariance).filter_by(case_id=case_obj.id))).scalars().first()
+    var_obj = (await db.execute(select(CalibrationVariance).filter_by(tenant_id=auth.qems_tenant_id, project_id=project_id, case_id=case_obj.id))).scalars().first()
     if var_obj:
         var_obj.final_calibrated_score = avg_score
         var_obj.score_variance = variance
@@ -362,7 +367,7 @@ async def save_calibration_consensus(
     project_id: str,
     session_id: str,
     body: CalibrationConsensusRequest,
-    auth: AuthContext = Depends(require_project_access),
+    auth: AuthContext = Depends(require_permissions(["MANAGE_CALIBRATION"])),
     db: AsyncSession = Depends(get_db),
 ):
     """Save the team's alignment consensus rationale for a calibration session."""
@@ -377,7 +382,7 @@ async def save_calibration_consensus(
         raise HTTPException(status_code=404, detail="Calibration session not found")
 
     case_obj = (
-        await db.execute(select(CalibrationCase).filter_by(session_id=session_id, project_id=project_id))
+        await db.execute(select(CalibrationCase).filter_by(session_id=session_id, project_id=project_id, tenant_id=auth.qems_tenant_id))
     ).scalars().first()
     if not case_obj:
         case_obj = CalibrationCase(
@@ -390,7 +395,7 @@ async def save_calibration_consensus(
         db.add(case_obj)
         await db.flush()
 
-    var_obj = (await db.execute(select(CalibrationVariance).filter_by(case_id=case_obj.id))).scalars().first()
+    var_obj = (await db.execute(select(CalibrationVariance).filter_by(tenant_id=auth.qems_tenant_id, project_id=project_id, case_id=case_obj.id))).scalars().first()
     rationale = body.decisionRationale.strip()
     if var_obj:
         var_obj.decision_rationale = rationale
@@ -411,13 +416,10 @@ async def save_calibration_consensus(
 async def delete_calibration(
     project_id: str,
     session_id: str,
-    auth: AuthContext = Depends(require_project_access),
+    auth: AuthContext = Depends(require_permissions(["MANAGE_CALIBRATION"])),
     db: AsyncSession = Depends(get_db),
 ):
     """Delete a calibration session."""
-    if "System Administrator" not in auth.roles and "QA Manager" not in auth.roles:
-        raise HTTPException(status_code=403, detail="System Administrator or QA Manager role required to delete sessions")
-
     sess = (
         await db.execute(
             select(CalibrationSession).filter_by(

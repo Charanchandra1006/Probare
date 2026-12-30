@@ -1,3 +1,5 @@
+from app.services.access_policy import visible_event_ids
+from app.models.quality import QualityEvent
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from typing import Optional, Any, Dict, List
@@ -11,7 +13,6 @@ from app.models.integration import (
     NotificationDelivery,
     NotificationPreference,
     NotificationRule,
-    NotificationTemplate,
 )
 from app.models.core import User, ProjectMember
 from app.services.email_service import EmailService, build_evaluation_email, is_deliverable_email
@@ -144,6 +145,7 @@ class NotificationService:
         return {
             "user_id": recipient.id,
             "tenant_id": tenant_id,
+            "event_id": event.id,
             "to_email": recipient.email,
             "entra_id_sub": recipient.entra_id_sub,
             "subject": subject,
@@ -161,6 +163,7 @@ class NotificationService:
         stmt = (
             select(Notification)
             .filter_by(user_id=user_id, tenant_id=tenant_id)
+            .where(Notification.link.in_(visible_event_ids(tenant_id, user_id)))
             .order_by(Notification.created_at.desc())
             .limit(limit)
         )
@@ -174,6 +177,7 @@ class NotificationService:
         tenant_id: str
     ) -> None:
         stmt = select(Notification).filter_by(id=notification_id, user_id=user_id, tenant_id=tenant_id)
+        stmt = stmt.where(Notification.link.in_(visible_event_ids(tenant_id, user_id)))
         notif = (await session.execute(stmt)).scalars().first()
         if notif:
             notif.is_read = True
@@ -188,6 +192,7 @@ class NotificationService:
         stmt = (
             update(Notification)
             .where(Notification.user_id == user_id, Notification.tenant_id == tenant_id, Notification.is_read == False)
+            .where(Notification.link.in_(visible_event_ids(tenant_id, user_id)))
             .values(is_read=True)
         )
         await session.execute(stmt)
@@ -236,13 +241,20 @@ class NotificationService:
             
             # If rule targets a role
             if rule.role_id:
-                # Find users with this role in the tenant
-                # Simple implementation assumes ProjectMember Maps user -> role in the tenant
-                role_stmt = select(ProjectMember.user_id).filter_by(role=rule.role_id)
+                from app.models.core import Role
+                role_stmt = (select(ProjectMember.user_id)
+                             .join(Role, Role.name == ProjectMember.role)
+                             .join(QualityEvent, QualityEvent.project_id == ProjectMember.project_id)
+                             .where(Role.id == rule.role_id, Role.tenant_id == event.tenant_id,
+                                    QualityEvent.tenant_id == event.tenant_id, QualityEvent.id == event.entity_id))
                 users_with_role = (await session.execute(role_stmt)).scalars().all()
                 target_user_ids.update(users_with_role)
                 
             for user_id in target_user_ids:
+                if not await session.scalar(visible_event_ids(event.tenant_id, user_id).where(
+                    QualityEvent.id == event.entity_id
+                )):
+                    continue
                 for channel in rule.channels:
                     delivery = NotificationDelivery(
                         id=str(uuid.uuid4()),
@@ -259,10 +271,6 @@ class NotificationService:
         """
         Background worker entrypoint to process pending deliveries across channels.
         """
-        from app.core.config import settings
-        from app.integrations.microsoft import get_ms_graph_adapter
-        from app.integrations.microsoft.ms_graph_adapter import TeamsDestination, TeamsDestinationType
-
         stmt = select(NotificationDelivery).filter_by(status="pending")
         deliveries = (await session.execute(stmt)).scalars().all()
         if not deliveries:
@@ -291,6 +299,13 @@ class NotificationService:
         for delivery in deliveries:
             notif_event = events_map.get(delivery.notification_event_id)
             recipient = users_map.get(delivery.recipient_user_id)
+            if (not recipient or not notif_event or notif_event.tenant_id != delivery.tenant_id
+                    or notif_event.entity_type not in ("quality_error", "QualityEvent")
+                    or not await session.scalar(visible_event_ids(delivery.tenant_id, recipient.id).where(
+                        QualityEvent.id == notif_event.entity_id
+                    ).with_for_update(read=True))):
+                delivery.status = "skipped"
+                continue
             payload = (notif_event.payload if notif_event and isinstance(notif_event.payload, dict) else {})
             title = payload.get("title") or (notif_event.event_type if notif_event else "Probare Notification")
             body = payload.get("body") or f"Notification for {notif_event.entity_type if notif_event else 'record'}"
@@ -301,7 +316,7 @@ class NotificationService:
                     delivery.status = "sent"
                     delivery.sent_at = now
                 elif delivery.channel == "email":
-                    to_email = (recipient.email if recipient else "") or payload.get("recipient_email", "")
+                    to_email = recipient.email
                     if not is_deliverable_email(to_email):
                         delivery.status = "skipped"
                         continue
@@ -318,77 +333,32 @@ class NotificationService:
                         delivery.status = "skipped"
                     else:
                         raise RuntimeError(f"Email delivery unsuccessful via {provider}")
-                elif delivery.channel == "teams":
-                    if not settings.TEAMS_WEBHOOK_URL:
-                        delivery.status = "skipped"
-                        continue
-                    dest = TeamsDestination(
-                        destination_type=TeamsDestinationType.WORKFLOW_WEBHOOK,
-                        webhook_url=settings.TEAMS_WEBHOOK_URL,
-                    )
-                    ok = await get_ms_graph_adapter().send_teams_message(
-                        destination=dest,
-                        title=title,
-                        body=body,
-                        metadata=payload,
-                    )
-                    if not ok:
-                        raise RuntimeError("Teams adapter returned failure")
-                    delivery.status = "sent"
-                    delivery.sent_at = now
+                # A global Teams webhook has no persisted project destination binding.
                 else:
                     delivery.status = "skipped"
-            except Exception as e:
-                logger.error(f"Failed to deliver notification {delivery.id}: {e}")
+            except Exception:
+                logger.error("Failed to deliver notification")
                 delivery.attempt_count += 1
                 if delivery.attempt_count >= 3:
                     delivery.status = "failed"
 
 
 async def send_email_background_task(email_payload: Dict[str, Any]) -> None:
-    """Resolve real email (including via Clerk UserIdentity) and deliver a single targeted email."""
+    """Revalidate the current employee and address before deferred delivery."""
+    from app.core.database import AsyncSessionLocal
     if not email_payload:
         return
-
-    to_email = (email_payload.get("to_email") or "").strip()
-    user_id = email_payload.get("user_id")
-    clerk_sub = email_payload.get("entra_id_sub") or ""
-
-    if not is_deliverable_email(to_email) and user_id:
-        try:
-            from app.models.core import UserIdentity
-            from app.services.auth_service import AuthService
-            from app.core.database import AsyncSessionLocal
-
-            async with AsyncSessionLocal() as db:
-                if not clerk_sub.startswith("user_"):
-                    ident_res = await db.execute(
-                        select(UserIdentity.provider_subject).filter_by(
-                            user_id=user_id, provider="clerk"
-                        )
-                    )
-                    clerk_sub = ident_res.scalars().first() or clerk_sub
-
-                if clerk_sub.startswith("user_"):
-                    clerk_email, clerk_name = await AuthService.fetch_clerk_profile(clerk_sub)
-                    if clerk_email and is_deliverable_email(clerk_email):
-                        to_email = clerk_email.strip()
-                        user_obj = (await db.execute(select(User).filter_by(id=user_id))).scalars().first()
-                        if user_obj:
-                            if not is_deliverable_email(user_obj.email):
-                                user_obj.email = to_email
-                            if clerk_name and user_obj.name in ("New User", "", None):
-                                user_obj.name = clerk_name
-                            await db.commit()
-        except Exception as exc:
-            logger.warning(f"Clerk email lookup failed for user {user_id}: {exc}")
-
-    sent, provider, err = await EmailService.send_email_detailed(
-        to_email=to_email,
-        subject=email_payload.get("subject", "Probare QEMS Notification"),
-        html_body=email_payload.get("html_body", ""),
-        text_body=email_payload.get("text_body", ""),
-    )
-    if not sent:
-        logger.warning(f"Background email not delivered to '{to_email}' ({provider}): {err}")
-
+    actor, tenant = email_payload.get("user_id"), email_payload.get("tenant_id")
+    async with AsyncSessionLocal() as db:
+        event = await db.scalar(visible_event_ids(tenant, actor).where(
+            QualityEvent.id == email_payload.get("event_id"), QualityEvent.employee_id == actor
+        ).with_for_update(read=True))
+        if not event:
+            return
+        address = await db.scalar(select(User.email).filter_by(id=actor, tenant_id=tenant))
+        if not is_deliverable_email(address) or address != email_payload.get("to_email"):
+            return
+        await EmailService.send_email_detailed(
+            to_email=address, subject=email_payload.get("subject", "Probare QEMS Notification"),
+            html_body=email_payload.get("html_body", ""), text_body=email_payload.get("text_body", ""),
+        )

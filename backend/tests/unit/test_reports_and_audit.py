@@ -30,7 +30,7 @@ async def test_resolve_audit_metadata_human_readable():
         SimpleNamespace(all=lambda: [(ev_id, "QE-10011", "Missing SWIFT verification")]),
     ]
 
-    users_map, entity_meta = await _resolve_audit_metadata(db, events)
+    users_map, entity_meta = await _resolve_audit_metadata(db, events, "t1", "p1")
 
     assert users_map[actor_id] == ("Charan Chandra", "charan@example.com")
     assert entity_meta[("QualityEvent", ev_id)]["entity_display_id"] == "QE-10011"

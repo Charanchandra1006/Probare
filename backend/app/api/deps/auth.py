@@ -1,19 +1,18 @@
 from fastapi import Depends, HTTPException, status, Request, Security
-from fastapi.security import OAuth2PasswordBearer, HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 import jwt
 from jwt import PyJWKClient
-import uuid
 import logging
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.models.core import User
+from app.models.core import User, Tenant
+from app.services.access_policy import project_role, tenant_access, scoped_event
 from app.schemas.auth import AuthContext
 from app.services.auth_service import AuthService
-from app.domain.exceptions import ProjectAccessDeniedError, TenantAccessDeniedError, UnauthorizedWorkflowActionError
-from app.models.quality import QualityEvent
+from app.domain.exceptions import ProjectAccessDeniedError
 
 logger = logging.getLogger(__name__)
 
@@ -73,44 +72,13 @@ class ClerkAuthProvider(AuthenticationProvider):
             )
             
             if not user:
-                # Auto-provision: First-time Clerk user → create QEMS account automatically
-                email = payload.get("email") or payload.get("email_address")
-                name = payload.get("name") or payload.get("full_name")
-                if not email or not name or name.startswith("user_"):
-                    clerk_email, clerk_name = await AuthService.fetch_clerk_profile(external_subject)
-                    email = email or clerk_email
-                    name = name if (name and not name.startswith("user_")) else clerk_name
-                email = email or f"{external_subject}@clerk.local"
-                if not name or name == email.split("@")[0] or name.startswith("user_"):
-                    name = "New User"
-                user = await AuthService.register_clerk_identity(
-                    session=session,
-                    provider_subject=external_subject,
-                    email=email,
-                    name=name
-                )
-                await session.commit()
-            elif user.name == "New User" or user.email.endswith("@clerk.local"):
-                # Self-heal legacy placeholder profile created before Clerk profile sync
-                clerk_email, clerk_name = await AuthService.fetch_clerk_profile(external_subject)
-                updated = False
-                if clerk_name and user.name == "New User":
-                    user.name = clerk_name
-                    updated = True
-                if clerk_email and user.email.endswith("@clerk.local"):
-                    existing_email = (await session.execute(select(User).filter(User.email == clerk_email))).scalars().first()
-                    if not existing_email:
-                        user.email = clerk_email
-                        updated = True
-                if updated:
-                    await session.commit()
-                
+                raise HTTPException(status_code=403, detail="Existing identity required")
+
             context = await AuthService.get_auth_context(session, user, external_tenant_id=user.tenant_id)
-            logger.debug(f"AuthContext resolved for user_id={user.id}, roles={context.roles}")
             return context
             
         except jwt.PyJWTError as e:
-            logger.error(f"JWT Validation Error (Clerk): {e}")
+            logger.warning("JWT Validation Error")
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Could not validate credentials",
@@ -119,7 +87,7 @@ class ClerkAuthProvider(AuthenticationProvider):
         except HTTPException:
             raise
         except Exception as e:
-            logger.error(f"Authentication Error (Clerk): {e}", exc_info=True)
+            logger.warning("Authentication Error")
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Authentication failed. Please sign in again."
@@ -146,31 +114,26 @@ class EntraOIDCProvider(AuthenticationProvider):
             
             external_subject = payload.get("sub")
             external_tenant_id = payload.get("tid")
-            email = payload.get("preferred_username") or payload.get("email")
-            name = payload.get("name")
-            
             if not external_subject or not external_tenant_id:
-                raise ValueError("Missing required claims (sub, tid) in token.")
-                
-            user = await AuthService.get_or_provision_user(
-                session=session,
-                external_subject=external_subject,
-                external_tenant_id=external_tenant_id,
-                email=email,
-                name=name
-            )
-            
+                raise ValueError("Missing subject or tenant")
+            user = (await session.execute(
+                select(User).join(Tenant, Tenant.id == User.tenant_id)
+                .where(User.entra_id_sub == external_subject, Tenant.entra_tenant_id == external_tenant_id)
+            )).scalar_one_or_none()
+            if not user:
+                raise HTTPException(status_code=401, detail="Existing identity required")
+
             return await AuthService.get_auth_context(session, user, external_tenant_id)
             
         except jwt.PyJWTError as e:
-            logger.error(f"JWT Validation Error: {e}")
+            logger.warning("JWT Validation Error")
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Could not validate credentials",
                 headers={"WWW-Authenticate": "Bearer"},
             )
         except Exception as e:
-            logger.error(f"Authentication Error: {e}")
+            logger.warning("Authentication Error")
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Authentication failed."
@@ -217,52 +180,39 @@ async def get_current_user(
     return await provider.authenticate(request, credentials.credentials, session)
 
 
-def require_permissions(required_permissions: list[str]):
-    def permission_dependency(auth_context: AuthContext = Depends(get_current_user)):
-        missing = [p for p in required_permissions if p not in auth_context.permissions]
-        if missing:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Missing required permissions: {', '.join(missing)}"
-            )
-        return auth_context
-    return permission_dependency
+def require_tenant(capability: str):
+    async def dependency(auth: AuthContext = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+        await tenant_access(db, auth, capability)
+        return auth
+    return dependency
 
 
 async def require_project_access(
     project_id: str,
-    auth_context: AuthContext = Depends(get_current_user)
+    auth_context: AuthContext = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
 ) -> AuthContext:
-    """Validates that the current user has access to the requested project."""
     if project_id not in auth_context.accessible_projects:
-        # We throw a standardized domain error, which our error handler will catch and map to 403
-        raise ProjectAccessDeniedError(
-            user_id=auth_context.qems_user_id,
-            project_id=project_id
-        )
-    return auth_context
+        raise ProjectAccessDeniedError(user_id=auth_context.qems_user_id, project_id=project_id)
+    role = await project_role(session, auth_context.qems_tenant_id, auth_context.qems_user_id,
+                              project_id, "VIEW_QUALITY_EVENT")
+    return auth_context.model_copy(update={"roles": [role], "accessible_projects": [project_id], "permissions": []})
 
-def check_event_access(event: QualityEvent, auth_context: AuthContext) -> bool:
-    """
-    Core authorization rule: A user can access an event if they have broad project review permissions,
-    or if they are directly related to the event as an owner, creator, or assigned employee.
-    """
-    if "REVIEW_QUALITY_EVENT" in auth_context.permissions or "MANAGE_PROJECT" in auth_context.permissions:
-        return True
 
-    if auth_context.qems_user_id in (event.employee_id, event.created_by_id, event.owner_id):
-        return True
+def require_permissions(required_permissions: list[str]):
+    async def dependency(project_id: str, auth: AuthContext = Depends(require_project_access),
+                         db: AsyncSession = Depends(get_db)):
+        for capability in required_permissions:
+            await project_role(db, auth.qems_tenant_id, auth.qems_user_id, project_id, capability)
+        return auth
+    return dependency
 
-    # Explicit owner/creator/employee check applies when user lacks broad review permissions.
-    return False
 
-def authorize_quality_event_access(event: QualityEvent, auth_context: AuthContext) -> QualityEvent:
-    if not event:
-        raise HTTPException(status_code=404, detail="Quality Event not found")
-        
-    if not check_event_access(event, auth_context):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access to this Quality Event is denied."
-        )
-    return event
+def require_event(capability: str):
+    async def dependency(project_id: str, event_id: str, auth: AuthContext = Depends(get_current_user),
+                         db: AsyncSession = Depends(get_db)):
+        if project_id not in auth.accessible_projects:
+            raise HTTPException(status_code=403, detail="Project access denied")
+        await scoped_event(db, auth, project_id, event_id, capability)
+        return auth.model_copy(update={"roles": [], "permissions": [], "accessible_projects": [project_id]})
+    return dependency

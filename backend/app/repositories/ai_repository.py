@@ -2,6 +2,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from typing import List, Optional, Any
 from app.models.integration import AIAnalysisRun, AIInsight, AIUsageRecord
+from app.models.core import Project
 from .base import BaseRepository
 
 class AIAnalysisRunRepository(BaseRepository[AIAnalysisRun, Any, Any]):
@@ -18,7 +19,8 @@ class AIInsightRepository(BaseRepository[AIInsight, Any, Any]):
         super().__init__(AIInsight)
 
     async def get_all_by_event_and_project(self, db: AsyncSession, event_id: str, project_id: str) -> List[AIInsight]:
-        stmt = select(AIInsight).where(
+        stmt = select(AIInsight).join(Project, Project.id == AIInsight.project_id).where(
+            AIInsight.tenant_id == Project.tenant_id,
             AIInsight.quality_event_id == event_id,
             AIInsight.project_id == project_id
         ).order_by(AIInsight.created_at.desc())

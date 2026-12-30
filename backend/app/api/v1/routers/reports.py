@@ -6,7 +6,7 @@ from typing import Dict, Any, List, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
-from app.api.deps.auth import get_current_user
+from app.api.deps.auth import require_permissions
 from app.schemas.auth import AuthContext
 from app.core.database import get_db
 from app.services.reporting_service import ReportingService
@@ -69,12 +69,10 @@ def get_reporting_service(db: AsyncSession = Depends(get_db)) -> ReportingServic
 async def create_report_template(
     project_id: str,
     req: ReportTemplateCreate,
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_permissions(["EXPORT"])),
     service: ReportingService = Depends(get_reporting_service)
 ):
     """Creates a new report template."""
-    if project_id not in auth.accessible_projects:
-        raise HTTPException(status_code=403, detail="Project access denied")
         
     return await service.create_template(
         tenant_id=auth.qems_tenant_id,
@@ -93,12 +91,10 @@ async def create_report_template(
 @router.get("/templates", response_model=List[ReportTemplateResponse])
 async def get_report_templates(
     project_id: str,
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_permissions(["EXPORT"])),
     service: ReportingService = Depends(get_reporting_service)
 ):
     """Lists all templates for the project (auto-seeding standard templates when empty)."""
-    if project_id not in auth.accessible_projects:
-        raise HTTPException(status_code=403, detail="Project access denied")
         
     return await service.get_templates(
         tenant_id=auth.qems_tenant_id,
@@ -111,12 +107,10 @@ async def get_report_templates(
 async def download_report_csv(
     project_id: str,
     template_id: str,
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_permissions(["EXPORT"])),
     service: ReportingService = Depends(get_reporting_service),
 ):
     """Generate and stream a live CSV report for the selected template."""
-    if project_id not in auth.accessible_projects:
-        raise HTTPException(status_code=403, detail="Project access denied")
     try:
         filename, csv_text = await service.build_csv_export(
             tenant_id=auth.qems_tenant_id,
@@ -139,15 +133,14 @@ async def trigger_report_run(
     template_id: str,
     req: ReportRunTrigger,
     background_tasks: BackgroundTasks,
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_permissions(["EXPORT"])),
     service: ReportingService = Depends(get_reporting_service)
 ):
     """Triggers an on-demand report run."""
-    if project_id not in auth.accessible_projects:
-        raise HTTPException(status_code=403, detail="Project access denied")
         
     try:
         run = await service.trigger_run(
+            project_id=project_id,
             template_id=template_id,
             tenant_id=auth.qems_tenant_id,
             triggered_by=auth.qems_user_id,
@@ -163,14 +156,14 @@ async def trigger_report_run(
 async def get_report_run(
     project_id: str,
     run_id: str,
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_permissions(["EXPORT"])),
     db: AsyncSession = Depends(get_db)
 ):
     """Checks the status of a report run."""
-    if project_id not in auth.accessible_projects:
-        raise HTTPException(status_code=403, detail="Project access denied")
 
-    stmt = select(ReportRun).filter_by(id=run_id, tenant_id=auth.qems_tenant_id)
+    stmt = (select(ReportRun).join(ReportTemplate, ReportTemplate.id == ReportRun.template_id)
+            .where(ReportRun.id == run_id, ReportRun.tenant_id == auth.qems_tenant_id,
+                   ReportTemplate.tenant_id == auth.qems_tenant_id, ReportTemplate.project_id == project_id))
     run = (await db.execute(stmt)).scalars().first()
     if not run:
         raise HTTPException(status_code=404, detail="Report run not found")

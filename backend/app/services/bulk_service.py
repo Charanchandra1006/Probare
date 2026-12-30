@@ -1,3 +1,5 @@
+from app.services.access_policy import allow_transition, member_id, project_role, deny
+from fastapi import HTTPException
 import uuid
 import logging
 from datetime import datetime, timezone
@@ -19,12 +21,17 @@ class BulkService:
         self.workflow_service = workflow_service
 
     async def create_job(self, tenant_id: str, project_id: str, operation_type: str, submitted_by: str, filter_criteria: Dict[str, Any], operation_payload: Dict[str, Any]) -> BulkOperationJob:
+        if operation_type not in {"export", "assign", "status_update"}:
+            deny()
+        capability = "EXPORT" if operation_type == "export" else "EDIT_QUALITY_EVENT"
+        await project_role(self.db, tenant_id, submitted_by, project_id, capability)
+        if operation_type == "assign":
+            operation_payload = dict(operation_payload, assignee_id=await member_id(
+                self.db, tenant_id, project_id, operation_payload.get("assignee_id")))
         job_id = str(uuid.uuid4())
         
         # 1. Evaluate filter_criteria to get the target event IDs
-        stmt = select(QualityEvent).filter_by(tenant_id=tenant_id)
-        if project_id:
-            stmt = stmt.filter_by(project_id=project_id)
+        stmt = select(QualityEvent).filter_by(tenant_id=tenant_id, project_id=project_id)
             
         if "id" in filter_criteria and filter_criteria["id"]:
             stmt = stmt.filter(QualityEvent.id.in_(filter_criteria["id"]))
@@ -48,6 +55,7 @@ class BulkService:
             status="pending"
         )
         self.db.add(job)
+        await self.db.flush()  # Items reference a job without an ORM relationship.
         
         # Pre-create pending items
         for eid in target_ids:
@@ -70,7 +78,7 @@ class BulkService:
         For now, we run it inline or via BackgroundTasks.
         """
         # We need a new session context if run in background, but assuming caller provides self.db
-        stmt = select(BulkOperationJob).filter_by(id=job_id)
+        stmt = select(BulkOperationJob).filter_by(id=job_id).with_for_update().execution_options(populate_existing=True)
         job = (await self.db.execute(stmt)).scalars().first()
         
         if not job or job.status != "pending":
@@ -80,11 +88,21 @@ class BulkService:
         job.started_at = datetime.now(timezone.utc)
         await self.db.commit()
         
-        items_stmt = select(BulkOperationItem).filter_by(job_id=job_id)
+        items_stmt = select(BulkOperationItem).filter_by(job_id=job_id, tenant_id=job.tenant_id)
         items = (await self.db.execute(items_stmt)).scalars().all()
         
+        capability = "EXPORT" if job.operation_type == "export" else "EDIT_QUALITY_EVENT"
         for item in items:
-            event = await self.db.get(QualityEvent, item.entity_id)
+            try:
+                await project_role(self.db, job.tenant_id, job.submitted_by, job.project_id, capability)
+            except HTTPException:
+                job.status = "failed"
+                job.completed_at = datetime.now(timezone.utc)
+                await self.db.commit()
+                return
+            event = await self.db.scalar(select(QualityEvent).filter_by(
+                id=item.entity_id, tenant_id=job.tenant_id, project_id=job.project_id
+            ).with_for_update().execution_options(populate_existing=True))
             if not event:
                 item.error_detail = "Event not found"
                 item.success = False
@@ -95,65 +113,57 @@ class BulkService:
             old_val = {}
             new_val = {}
             try:
-                if job.operation_type == "status_update":
-                    target_status = job.operation_payload.get("target_status")
-                    old_val = {"status": event.status}
-                    
-                    # Use workflow service to ensure transitions are valid and side effects fire
-                    await self.workflow_service.transition_event(
-                        session=self.db,
-                        event=event,
-                        target_state=target_status,
-                        actor_id=job.submitted_by,
-                        expected_version=event.version,
-                        reason=f"Bulk Operation {job.id}"
-                    )
-                    new_val = {"status": event.status}
-                    
-                elif job.operation_type == "assign":
-                    assignee_raw = job.operation_payload.get("assignee_id")
-                    assignee_id = assignee_raw
-                    try:
-                        uuid.UUID(str(assignee_raw))
-                    except (ValueError, TypeError):
-                        from app.models.core import User
-                        matched = (await self.db.execute(
-                            select(User).filter(User.tenant_id == job.tenant_id, User.name == str(assignee_raw))
-                        )).scalars().first()
-                        if not matched:
-                            raise ValueError(f"Assignee '{assignee_raw}' not found")
-                        assignee_id = matched.id
-                    old_val = {"assignee_id": event.owner_id}
-                    event.owner_id = assignee_id
-                    new_val = {"assignee_id": assignee_id}
-                    
-                elif job.operation_type == "export":
-                    # Export logic (would write to S3/blob and set job.export_storage_key)
-                    pass
-                else:
-                    raise ValueError(f"Unknown operation type: {job.operation_type}")
+                async with self.db.begin_nested():
+                    if job.operation_type == "status_update":
+                        target_status = job.operation_payload.get("target_status")
+                        await allow_transition(self.db, event, job.submitted_by, target_status)
+                        old_val = {"status": event.status}
 
-                item.success = True
-                item.old_value = old_val
-                item.new_value = new_val
+                        # Use workflow service to ensure transitions are valid and side effects fire
+                        await self.workflow_service.transition_event(
+                            session=self.db,
+                            event=event,
+                            target_state=target_status,
+                            actor_id=job.submitted_by,
+                            expected_version=event.version,
+                            reason=f"Bulk Operation {job.id}"
+                        )
+                        new_val = {"status": event.status}
+
+                    elif job.operation_type == "assign":
+                        assignee_id = await member_id(self.db, job.tenant_id, job.project_id,
+                                                      job.operation_payload.get("assignee_id"))
+                        old_val = {"assignee_id": event.owner_id}
+                        event.owner_id = assignee_id
+                        new_val = {"assignee_id": assignee_id}
+
+                    elif job.operation_type == "export":
+                        # Export logic (would write to S3/blob and set job.export_storage_key)
+                        pass
+                    else:
+                        raise ValueError(f"Unknown operation type: {job.operation_type}")
+
+                    item.success = True
+                    item.old_value = old_val
+                    item.new_value = new_val
+
+                    # Write individual audit record per spec Section 12
+                    if job.operation_type in ["status_update", "assign"]:
+                        await self.audit_service.record_action(
+                            session=self.db,
+                            tenant_id=job.tenant_id,
+                            project_id=job.project_id,
+                            entity_type="QualityEvent",
+                            entity_id=event.id,
+                            action=f"BULK_{job.operation_type.upper()}",
+                            actor_id=job.submitted_by,
+                            old_value=old_val,
+                            new_value=new_val
+                        )
                 job.success_count += 1
-                
-                # Write individual audit record per spec Section 12
-                if job.operation_type in ["status_update", "assign"]:
-                    await self.audit_service.record_action(
-                        session=self.db,
-                        tenant_id=job.tenant_id,
-                        project_id=job.project_id,
-                        entity_type="QualityEvent",
-                        entity_id=event.id,
-                        action=f"BULK_{job.operation_type.upper()}",
-                        actor_id=job.submitted_by,
-                        old_value=old_val,
-                        new_value=new_val
-                    )
-            except Exception as e:
+            except Exception:
                 item.success = False
-                item.error_detail = str(e)
+                item.error_detail = "Operation denied or failed"
                 job.failure_count += 1
                 
             job.processed_count += 1

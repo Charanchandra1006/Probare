@@ -18,6 +18,7 @@ class CommunicationService:
 
     async def _get_or_create_conversation(self, session: AsyncSession, tenant_id: str, project_id: str, event_id: str) -> Conversation:
         stmt = select(Conversation).where(
+            Conversation.tenant_id == tenant_id,
             Conversation.project_id == project_id,
             Conversation.quality_event_id == event_id
         ).options(selectinload(Conversation.participants))
@@ -73,6 +74,7 @@ class CommunicationService:
         conversation = await self.get_conversation(session, tenant_id, project_id, event_id, auth_context)
         
         stmt = select(Message).where(
+            Message.tenant_id == tenant_id, Message.project_id == project_id,
             Message.conversation_id == conversation.id
         ).order_by(Message.created_at.desc()).offset(skip).limit(limit)
         
@@ -109,7 +111,12 @@ class CommunicationService:
     async def mark_message_read(self, session: AsyncSession, tenant_id: str, project_id: str, event_id: str, message_id: str, auth_context: AuthContext) -> MessageReadState:
         conversation = await self.get_conversation(session, tenant_id, project_id, event_id, auth_context)
         
+        if not await session.scalar(select(Message.id).filter_by(
+            id=message_id, tenant_id=tenant_id, project_id=project_id, conversation_id=conversation.id
+        )):
+            raise HTTPException(status_code=404, detail="Message not found")
         stmt = select(MessageReadState).where(
+            MessageReadState.tenant_id == tenant_id, MessageReadState.project_id == project_id,
             MessageReadState.message_id == message_id,
             MessageReadState.user_id == auth_context.qems_user_id
         )

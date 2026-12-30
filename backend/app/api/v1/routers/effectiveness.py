@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
-from app.api.deps.auth import get_current_user
+from app.api.deps.auth import require_event
 from app.schemas.auth import AuthContext
 from app.api.deps.idempotency import get_idempotency_key
 from app.schemas.workflows import EffectivenessReviewCreate, IdempotencyResponse
@@ -21,17 +21,14 @@ async def submit_effectiveness(
     project_id: str,
     event_id: str,
     payload: EffectivenessReviewCreate,
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_event("PERFORM_EFFECTIVENESS_REVIEW")),
     db: AsyncSession = Depends(get_db),
     idempotency_key: str = Depends(get_idempotency_key),
     workflow_service: WorkflowService = Depends(get_workflow_service)
 ):
-    if project_id not in auth.accessible_projects:
-        raise HTTPException(status_code=403, detail="Project access denied")
-        
     from app.repositories.quality_event_repository import QualityEventRepository
     event_repo = QualityEventRepository()
-    event = await event_repo.get(db, event_id, project_id=project_id)
+    event = await event_repo.get(db, event_id, tenant_id=auth.qems_tenant_id, project_id=project_id)
     if not event:
         raise HTTPException(status_code=404, detail="Quality Event not found")
 

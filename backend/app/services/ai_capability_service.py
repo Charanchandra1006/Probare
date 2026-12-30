@@ -443,7 +443,7 @@ class AICapabilityService:
 
         await log_invocation(
             session, tenant_id, "ask", config.provider,
-            None, None,
+            "project", project_id,
             {"query": query[:200]},
             str(result.structured_output.get("answer", ""))[:500],
             result.usage.input_tokens + result.usage.output_tokens,

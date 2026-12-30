@@ -8,6 +8,9 @@ from app.schemas.auth import AuthContext
 from app.core.database import get_db
 from app.services.ai_capability_service import AICapabilityService, AIUnavailableError
 from app.core.config import settings
+from app.models.quality import QualityEvent, Evidence
+from app.services.access_policy import project_role, scoped_event, deny
+from sqlalchemy import select
 
 router = APIRouter(prefix="/ai", tags=["AI Layer"])
 
@@ -91,9 +94,28 @@ class InvocationFeedbackRequest(BaseModel):
 # ---------------------------------------------------------------------------
 # Capability 1: Duplicate detection
 # ---------------------------------------------------------------------------
+async def _scope(db, auth, project, *, event=None, evidence=None, action="VIEW_QUALITY_EVENT"):
+    tenant = auth.qems_tenant_id
+    if evidence is not None:
+        event = await db.scalar(select(Evidence.quality_event_id).join(
+            QualityEvent, QualityEvent.id == Evidence.quality_event_id
+        ).where(Evidence.id == evidence, Evidence.tenant_id == tenant, Evidence.status == "active",
+                QualityEvent.tenant_id == tenant, QualityEvent.project_id == Evidence.project_id))
+        if not event:
+            deny()
+    if event is not None:
+        if project is None:
+            project = await db.scalar(select(QualityEvent.project_id).filter_by(id=event, tenant_id=tenant))
+        await scoped_event(db, auth, project, event, action)
+    else:
+        await project_role(db, tenant, auth.qems_user_id, project, action)
+    return project
+
+
 @router.post("/duplicate-check")
 async def check_duplicates(
     req: DuplicateCheckRequest,
+    project_id: Optional[str] = None,
     auth: AuthContext = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -101,10 +123,11 @@ async def check_duplicates(
     Suggests potential duplicates only.
     No auto-merge — a human must confirm via /confirm-duplicate (spec 11.1).
     """
+    project_id = await _scope(db, auth, project_id, event=req.event_id)
     try:
         result = await AICapabilityService.duplicate_check(
             session=db, tenant_id=auth.qems_tenant_id,
-            project_id=auth.accessible_projects[0] if auth.accessible_projects else "",
+            project_id=project_id,
             event_id=req.event_id, event_description=req.description,
             invoked_by=auth.qems_user_id, provider_instance=_get_provider(),
         )
@@ -120,13 +143,15 @@ async def check_duplicates(
 @router.post("/categorize")
 async def categorize_event(
     req: CategorizationRequest,
+    project_id: Optional[str] = None,
     auth: AuthContext = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    project_id = await _scope(db, auth, project_id, event=None if req.event_id == "new-draft" else req.event_id, action="CREATE_QUALITY_EVENT")
     try:
         result = await AICapabilityService.categorize(
             session=db, tenant_id=auth.qems_tenant_id,
-            project_id=auth.accessible_projects[0] if auth.accessible_projects else "",
+            project_id=project_id,
             event_id=req.event_id, description=req.description,
             process_area=req.process_area,
             invoked_by=auth.qems_user_id, provider_instance=_get_provider(),
@@ -145,13 +170,15 @@ async def categorize_event(
 @router.post("/summarize-rebuttal")
 async def summarize_rebuttal(
     req: SummarizeRebuttalRequest,
+    project_id: Optional[str] = None,
     auth: AuthContext = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    project_id = await _scope(db, auth, project_id, event=req.event_id)
     try:
         result = await AICapabilityService.summarize_rebuttal(
             session=db, tenant_id=auth.qems_tenant_id,
-            project_id=auth.accessible_projects[0] if auth.accessible_projects else "",
+            project_id=project_id,
             event_id=req.event_id, rebuttal_text=req.rebuttal_text,
             invoked_by=auth.qems_user_id, provider_instance=_get_provider(),
         )
@@ -167,13 +194,15 @@ async def summarize_rebuttal(
 @router.post("/summarize-evidence")
 async def summarize_evidence(
     req: SummarizeEvidenceRequest,
+    project_id: Optional[str] = None,
     auth: AuthContext = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    project_id = await _scope(db, auth, project_id, evidence=req.evidence_id)
     try:
         result = await AICapabilityService.summarize_evidence(
             session=db, tenant_id=auth.qems_tenant_id,
-            project_id=auth.accessible_projects[0] if auth.accessible_projects else "",
+            project_id=project_id,
             evidence_id=req.evidence_id, file_name=req.file_name,
             mime_type=req.mime_type,
             invoked_by=auth.qems_user_id, provider_instance=_get_provider(),
@@ -190,13 +219,15 @@ async def summarize_evidence(
 @router.post("/root-cause-suggestion")
 async def root_cause_suggestion(
     req: RootCauseRequest,
+    project_id: Optional[str] = None,
     auth: AuthContext = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    project_id = await _scope(db, auth, project_id, event=None if req.event_id == "rca-draft" else req.event_id, action="PERFORM_RCA")
     try:
         result = await AICapabilityService.suggest_root_cause(
             session=db, tenant_id=auth.qems_tenant_id,
-            project_id=auth.accessible_projects[0] if auth.accessible_projects else "",
+            project_id=project_id,
             event_id=req.event_id, event_context=req.event_context,
             invoked_by=auth.qems_user_id, provider_instance=_get_provider(),
         )
@@ -212,13 +243,15 @@ async def root_cause_suggestion(
 @router.post("/impact-prediction")
 async def impact_prediction(
     req: ImpactPredictionRequest,
+    project_id: Optional[str] = None,
     auth: AuthContext = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    project_id = await _scope(db, auth, project_id, event=req.event_id)
     try:
         result = await AICapabilityService.predict_impact(
             session=db, tenant_id=auth.qems_tenant_id,
-            project_id=auth.accessible_projects[0] if auth.accessible_projects else "",
+            project_id=project_id,
             event_id=req.event_id, event_context=req.event_context,
             invoked_by=auth.qems_user_id, provider_instance=_get_provider(),
         )
@@ -234,13 +267,15 @@ async def impact_prediction(
 @router.post("/trend-analysis")
 async def trend_analysis(
     req: TrendAnalysisRequest,
+    project_id: Optional[str] = None,
     auth: AuthContext = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    project_id = await _scope(db, auth, project_id, action="VIEW_ALL_QUALITY_EVENTS")
     try:
         result = await AICapabilityService.analyze_trends(
             session=db, tenant_id=auth.qems_tenant_id,
-            project_id=auth.accessible_projects[0] if auth.accessible_projects else "",
+            project_id=project_id,
             scope=req.scope,
             invoked_by=auth.qems_user_id, provider_instance=_get_provider(),
         )
@@ -256,13 +291,15 @@ async def trend_analysis(
 @router.post("/ask")
 async def ask_qems(
     req: AskRequest,
+    project_id: Optional[str] = None,
     auth: AuthContext = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    project_id = await _scope(db, auth, project_id)
     try:
         result = await AICapabilityService.ask(
             session=db, tenant_id=auth.qems_tenant_id,
-            project_id=auth.accessible_projects[0] if auth.accessible_projects else "",
+            project_id=project_id,
             query=req.query, context=req.context or {},
             invoked_by=auth.qems_user_id, provider_instance=_get_provider(),
         )
@@ -278,13 +315,15 @@ async def ask_qems(
 @router.post("/executive-report")
 async def executive_report(
     req: ExecutiveReportRequest,
+    project_id: Optional[str] = None,
     auth: AuthContext = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    project_id = await _scope(db, auth, project_id, action="EXECUTIVE")
     try:
         result = await AICapabilityService.executive_report(
             session=db, tenant_id=auth.qems_tenant_id,
-            project_id=auth.accessible_projects[0] if auth.accessible_projects else "",
+            project_id=project_id,
             scope=req.scope,
             invoked_by=auth.qems_user_id, provider_instance=_get_provider(),
         )
@@ -301,12 +340,16 @@ async def executive_report(
 async def confirm_duplicate(
     event_id: str,
     duplicate_of_id: str,
+    db: AsyncSession = Depends(get_db),
+    project_id: Optional[str] = None,
     auth: AuthContext = Depends(get_current_user),
 ):
     """
     The only endpoint that can establish a duplicate relationship.
     AI suggests; this endpoint records the human decision.
     """
+    project_id = await _scope(db, auth, project_id, event=event_id, action="EDIT_QUALITY_EVENT")
+    await _scope(db, auth, project_id, event=duplicate_of_id, action="EDIT_QUALITY_EVENT")
     return {
         "confirmed": True,
         "event_id": event_id,
@@ -322,6 +365,7 @@ async def confirm_duplicate(
 async def record_invocation_feedback(
     invocation_id: str,
     req: InvocationFeedbackRequest,
+    project_id: Optional[str] = None,
     auth: AuthContext = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -329,11 +373,22 @@ async def record_invocation_feedback(
     from app.models.integration import AIInvocationLog
     from sqlalchemy.future import select
 
-    stmt = select(AIInvocationLog).filter_by(id=invocation_id, tenant_id=auth.qems_tenant_id)
+    stmt = select(AIInvocationLog).filter_by(id=invocation_id, tenant_id=auth.qems_tenant_id, invoked_by=auth.qems_user_id)
     log = (await db.execute(stmt)).scalars().first()
     if not log:
         raise HTTPException(status_code=404, detail="Invocation log not found")
 
+    if log.entity_type == "project" and log.entity_id:
+        if project_id is not None and project_id != log.entity_id:
+            deny()
+        action = "VIEW_QUALITY_EVENT" if log.capability == "ask" else "VIEW_ALL_QUALITY_EVENTS"
+        await _scope(db, auth, log.entity_id, action=action)
+    elif log.entity_type == "quality_error" and log.entity_id:
+        await _scope(db, auth, project_id, event=log.entity_id)
+    elif log.entity_type == "evidence" and log.entity_id:
+        await _scope(db, auth, project_id, evidence=log.entity_id)
+    else:
+        deny()
     log.accepted_by_user = req.accepted
     await db.commit()
     return {"invocation_id": invocation_id, "accepted": req.accepted}

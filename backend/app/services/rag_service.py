@@ -423,6 +423,7 @@ class RagService:
                 select(RagChunk, RagDocument)
                 .join(RagDocument, RagChunk.document_id == RagDocument.id)
                 .filter(
+                    RagDocument.tenant_id == tenant_id, RagDocument.project_id == project_id,
                     RagChunk.tenant_id == tenant_id,
                     RagChunk.project_id == project_id,
                 )

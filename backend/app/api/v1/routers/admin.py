@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from app.core.database import get_db
 from app.core.roles import ALLOWED_ROLE_SET
-from app.api.deps.auth import get_current_user, require_permissions, security
+from app.api.deps.auth import get_current_user, require_tenant, security
 from app.schemas.auth import AuthContext
 from app.models.core import User, ProjectMember, Project, Role, UserRole
 from app.services.audit_service import AuditService
@@ -28,7 +28,7 @@ class AssignRoleRequest(BaseModel):
 class AssignRoleResponse(BaseModel):
     message: str
 
-@router.get("/users", response_model=List[UserResponse], dependencies=[Depends(require_permissions(["MANAGE_USERS"]))])
+@router.get("/users", response_model=List[UserResponse], dependencies=[Depends(require_tenant("LIST_USERS"))])
 async def list_all_users(
     auth_context: AuthContext = Depends(get_current_user),
     session: AsyncSession = Depends(get_db)
@@ -54,14 +54,17 @@ async def _existing_assignment_actor(
     credentials: HTTPAuthorizationCredentials | None = Security(security),
     session: AsyncSession = Depends(get_db),
 ) -> AuthContext:
-    # Auth can provision an identity or commit restored memberships before the handler.
+    # Keep the M01 defense against future auth-side provisioning before validation.
     # Reject those ORM writes on this request's session only, including on malformed bodies.
     def reject_provisioning(*_):
         raise HTTPException(status_code=403, detail="Existing project administrator required")
 
     event.listen(session.sync_session, "before_flush", reject_provisioning)
     try:
-        return await get_current_user(request, credentials, session)
+        actor = await get_current_user(request, credentials, session)
+        if not actor.accessible_projects:
+            reject_provisioning()
+        return actor
     finally:
         event.remove(session.sync_session, "before_flush", reject_provisioning)
 
@@ -114,8 +117,7 @@ async def assign_user_role(
     if len(targets) > 1 or (targets and targets[0].role not in _GRANTABLE_ROLES):
         raise HTTPException(status_code=403, detail="Role assignment denied")
 
-    # An existing administrator elsewhere would acquire effective administrative
-    # access here through the current permission resolver. These checks can only deny.
+    # Preserve the approved M01 ceiling. Other admin assignments can only deny.
     project_admin = select(ProjectMember.id).where(
         ProjectMember.user_id == req.user_id, ProjectMember.role == _ADMIN,
     )
@@ -150,7 +152,7 @@ class TestEmailRequest(BaseModel):
     recipient_email: str | None = None
 
 
-@router.post("/test-email", dependencies=[Depends(require_permissions(["MANAGE_USERS"]))])
+@router.post("/test-email", dependencies=[Depends(require_tenant("TEST_EMAIL"))])
 async def send_test_email(
     req: TestEmailRequest | None = None,
     auth_context: AuthContext = Depends(get_current_user),

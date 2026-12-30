@@ -97,7 +97,7 @@ class WorkflowService:
 
         if current_state == "Root Cause Analysis" and target_state in ("Corrective Action", "CAPA In Progress"):
             from app.models.quality import RootCause
-            rca_res = await session.execute(select(RootCause).filter_by(quality_event_id=event.id))
+            rca_res = await session.execute(select(RootCause).filter_by(quality_event_id=event.id, tenant_id=event.tenant_id, project_id=event.project_id))
             rca = rca_res.scalars().first()
             if not rca:
                 raise WorkflowPrerequisiteFailedError(
@@ -107,7 +107,7 @@ class WorkflowService:
 
         if target_state == "Effectiveness Review" and current_state in ("Corrective Action", "CAPA In Progress"):
             from app.models.quality import CorrectiveAction
-            capa_res = await session.execute(select(CorrectiveAction).filter_by(quality_event_id=event.id))
+            capa_res = await session.execute(select(CorrectiveAction).filter_by(quality_event_id=event.id, tenant_id=event.tenant_id, project_id=event.project_id))
             capas = capa_res.scalars().all()
             if not capas:
                 raise WorkflowPrerequisiteFailedError(
@@ -189,6 +189,11 @@ class WorkflowService:
     def _generate_hash(self, payload: dict) -> str:
         return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
+    @staticmethod
+    def _actor_key(tenant, project, entity, actor, action, key):
+        parts = [tenant, project, entity, actor, action, key]
+        return "workflow:" + hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
     async def _check_idempotency(self, session: AsyncSession, idempotency_key: str, payload_hash: str):
         from app.models.integration import IdempotencyRecord
         res = await session.execute(select(IdempotencyRecord).filter_by(idempotency_key=idempotency_key))
@@ -224,7 +229,7 @@ class WorkflowService:
         payload_hash = ""
         if idempotency_key:
             payload_hash = self._generate_hash({"category": category, "explanation": explanation, "evidence_files": evidence_files})
-            scoped_key = f"{event.tenant_id}:{event.project_id}:rebuttal:{idempotency_key}"
+            scoped_key = self._actor_key(event.tenant_id, event.project_id, event.id, actor_id, "rebuttal", idempotency_key)
             cached = await self._check_idempotency(session, scoped_key, payload_hash)
             if cached: return cached.response_body
 
@@ -236,7 +241,7 @@ class WorkflowService:
             await self.transition_event(session, event, "Under Review", actor_id, event.version, "Auto-moved to Under Review for rebuttal")
 
         from app.models.quality import Rebuttal
-        existing_res = await session.execute(select(Rebuttal).filter_by(quality_event_id=event.id))
+        existing_res = await session.execute(select(Rebuttal).filter_by(quality_event_id=event.id, tenant_id=event.tenant_id, project_id=event.project_id))
         rebuttal = existing_res.scalars().first()
         if rebuttal:
             rebuttal.category = category
@@ -289,7 +294,7 @@ class WorkflowService:
         payload_hash = ""
         if idempotency_key:
             payload_hash = self._generate_hash({"decision": decision, "rationale": rationale, "override": requires_capa_override})
-            scoped_key = f"{event.tenant_id}:{event.project_id}:decision:{idempotency_key}"
+            scoped_key = self._actor_key(event.tenant_id, event.project_id, event.id, actor_id, "decision", idempotency_key)
             cached = await self._check_idempotency(session, scoped_key, payload_hash)
             if cached: return cached.response_body
             
@@ -307,7 +312,7 @@ class WorkflowService:
             "Partially Upheld": "Partially Accepted",
             "Escalate": "Escalated",
         }
-        reb_res = await session.execute(select(Rebuttal).filter_by(quality_event_id=event.id))
+        reb_res = await session.execute(select(Rebuttal).filter_by(quality_event_id=event.id, tenant_id=event.tenant_id, project_id=event.project_id))
         rebuttal = reb_res.scalars().first()
         if rebuttal:
             rebuttal.qa_decision = decision
@@ -377,7 +382,7 @@ class WorkflowService:
         payload_hash = ""
         if idempotency_key:
             payload_hash = self._generate_hash(rca_data)
-            scoped_key = f"{event.tenant_id}:{event.project_id}:rca:{idempotency_key}"
+            scoped_key = self._actor_key(event.tenant_id, event.project_id, event.id, actor_id, "rca", idempotency_key)
             cached = await self._check_idempotency(session, scoped_key, payload_hash)
             if cached: return cached.response_body
 
@@ -393,7 +398,7 @@ class WorkflowService:
         confidence = str(raw_confidence).strip()[:50] if raw_confidence is not None else None
 
         from app.models.quality import RootCause
-        existing_res = await session.execute(select(RootCause).filter_by(quality_event_id=event.id))
+        existing_res = await session.execute(select(RootCause).filter_by(quality_event_id=event.id, tenant_id=event.tenant_id, project_id=event.project_id))
         rca = existing_res.scalars().first()
         if rca:
             rca.problem_statement = problem_statement
@@ -450,21 +455,13 @@ class WorkflowService:
         payload_hash = ""
         if idempotency_key:
             payload_hash = self._generate_hash(capa_data)
-            scoped_key = f"{event.tenant_id}:{event.project_id}:capa:{idempotency_key}"
+            scoped_key = self._actor_key(event.tenant_id, event.project_id, event.id, actor_id, "capa", idempotency_key)
             cached = await self._check_idempotency(session, scoped_key, payload_hash)
             if cached: return cached.response_body
 
         owner_raw = capa_data.get("owner") or capa_data.get("owner_id")
-        owner_id = owner_raw if self._is_valid_uuid(owner_raw) else None
-        if not owner_id and owner_raw:
-            from app.models.core import User
-            user_res = await session.execute(
-                select(User).filter(User.tenant_id == event.tenant_id, User.name == str(owner_raw))
-            )
-            matched_user = user_res.scalars().first()
-            owner_id = matched_user.id if matched_user else actor_id
-        if not owner_id:
-            owner_id = actor_id
+        from app.services.access_policy import member_id
+        owner_id = await member_id(session, event.tenant_id, event.project_id, owner_raw or actor_id)
 
         due_raw = capa_data.get("dueDate") or capa_data.get("due_date")
         try:
@@ -517,7 +514,7 @@ class WorkflowService:
         payload_hash = ""
         if idempotency_key:
             payload_hash = self._generate_hash(update_data)
-            scoped_key = f"{tenant_id}:{capa.project_id}:capa_update:{idempotency_key}"
+            scoped_key = self._actor_key(tenant_id, capa.project_id, capa.id, actor_id, "capa_update", idempotency_key)
             cached = await self._check_idempotency(session, scoped_key, payload_hash)
             if cached: return cached.response_body
 
@@ -557,7 +554,7 @@ class WorkflowService:
         payload_hash = ""
         if idempotency_key:
             payload_hash = self._generate_hash(eff_data)
-            scoped_key = f"{event.tenant_id}:{event.project_id}:eff:{idempotency_key}"
+            scoped_key = self._actor_key(event.tenant_id, event.project_id, event.id, actor_id, "eff", idempotency_key)
             cached = await self._check_idempotency(session, scoped_key, payload_hash)
             if cached: return cached.response_body
 
@@ -571,7 +568,7 @@ class WorkflowService:
         rationale = eff_data.get("rationale") or ""
 
         from app.models.quality import EffectivenessReview
-        existing_res = await session.execute(select(EffectivenessReview).filter_by(quality_event_id=event.id))
+        existing_res = await session.execute(select(EffectivenessReview).filter_by(quality_event_id=event.id, tenant_id=event.tenant_id, project_id=event.project_id))
         review = existing_res.scalars().first()
         if review:
             review.reviewed_by_id = actor_id
@@ -636,7 +633,7 @@ class WorkflowService:
         payload_hash = ""
         if idempotency_key:
             payload_hash = self._generate_hash({"reason": reason})
-            scoped_key = f"{event.tenant_id}:{event.project_id}:reopen:{idempotency_key}"
+            scoped_key = self._actor_key(event.tenant_id, event.project_id, event.id, actor_id, "reopen", idempotency_key)
             cached = await self._check_idempotency(session, scoped_key, payload_hash)
             if cached: return cached.response_body
             

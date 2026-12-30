@@ -177,7 +177,9 @@ async def test_update_preserves_sibling_and_records_old_role(client, db_session,
     assert (event.actor_id, event.project_id, event.entity_id) == (users["admin"].id, project.id, old.id)
     assert event.old_value == {"user_id": target.id, "role": GRANTS[1]}
     assert event.new_value == {"user_id": target.id, "role": GRANTS[3]}
-    assert (await client.get("/api/v1/admin/users", headers=headers(users["admin"]))).status_code == 200
+    # Directory lookup is a separate tenant capability under M02.
+    assert (await client.get("/api/v1/admin/users", headers=headers(users["admin"]))).status_code == 403
+    assert (await client.get("/api/v1/admin/users", headers=headers(users["global"]))).status_code == 200
     me = await client.get("/api/v1/auth/me", headers=headers(target))
     assert me.status_code == 200 and set(me.json()["accessible_projects"]) == {project.id, sibling.id}
 

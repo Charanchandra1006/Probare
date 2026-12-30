@@ -50,39 +50,29 @@ async def test_evidence_unauthorized_download_delete(client: AsyncClient, db_ses
     assert response.status_code == 201
     evidence_id = response.json()["id"]
     
-    # Now simulate a user WITHOUT EDIT_QUALITY_EVENT
-    from app.api.deps.auth import get_current_user
-    from app.schemas.auth import AuthContext
-    from app.main import app
-    
-    app.dependency_overrides[get_current_user] = lambda: AuthContext(
-        qems_user_id=data['user'].id,
-        qems_tenant_id=data['tenant'].id,
-        external_subject="test-sub",
-        external_tenant_id="test-tenant",
-        roles=["Frontline Employee"],
-        permissions=["VIEW_QUALITY_EVENT"], # Only VIEW, not EDIT
-        accessible_projects=[data['project'].id]
+    # Demote the persisted project role. Display lists cannot revoke or grant authority.
+    from sqlalchemy import update
+    from app.models.core import ProjectMember
+    await db_session.execute(update(ProjectMember).filter_by(
+        project_id=data["project"].id, user_id=data["user"].id
+    ).values(role="Frontline Employee"))
+    await db_session.commit()
+
+    # Try to delete
+    del_response = await client.delete(
+        f"/api/v1/projects/{data['project'].id}/quality-events/{data['event'].id}/evidence/{evidence_id}",
+        headers=headers
     )
+    assert del_response.status_code == 403
     
-    try:
-        # Try to delete
-        del_response = await client.delete(
-            f"/api/v1/projects/{data['project'].id}/quality-events/{data['event'].id}/evidence/{evidence_id}",
-            headers=headers
-        )
-        assert del_response.status_code == 403
-        
-        # Try download (should succeed because they have VIEW)
-        dl_response = await client.get(
-            f"/api/v1/projects/{data['project'].id}/quality-events/{data['event'].id}/evidence/{evidence_id}/download",
-            headers=headers
-        )
-        assert dl_response.status_code == 200
-        assert "X-Amz-Signature" in dl_response.json()["download_url"]
-        
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
+    # Try download (should succeed because they have VIEW)
+    dl_response = await client.get(
+        f"/api/v1/projects/{data['project'].id}/quality-events/{data['event'].id}/evidence/{evidence_id}/download",
+        headers=headers
+    )
+    assert dl_response.status_code == 200
+    assert "X-Amz-Signature" in dl_response.json()["download_url"]
+    
 
 @pytest.mark.asyncio
 async def test_evidence_audit_history_preserved(client: AsyncClient, db_session: AsyncSession, setup_ai_test_data):

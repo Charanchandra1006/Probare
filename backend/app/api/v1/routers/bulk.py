@@ -4,7 +4,7 @@ from typing import Dict, Any, List
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
-from app.api.deps.auth import get_current_user, require_permissions
+from app.api.deps.auth import require_permissions
 from app.schemas.auth import AuthContext
 from app.core.database import get_db
 from app.services.bulk_service import BulkService
@@ -14,6 +14,7 @@ from app.services.quality_event_service import QualityEventService
 from app.services.timeline_service import TimelineService
 from app.services.outbox_service import OutboxService
 from app.models.integration import BulkOperationJob, BulkOperationItem
+from app.models.quality import QualityEvent
 
 router = APIRouter(prefix="/projects/{project_id}/bulk", tags=["Bulk Operations"])
 
@@ -70,21 +71,13 @@ async def submit_bulk_operation(
     project_id: str,
     req: BulkOperationRequest,
     background_tasks: BackgroundTasks,
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_permissions(["EDIT_QUALITY_EVENT"])),
     service: BulkService = Depends(get_bulk_service)
 ):
     """
     Submits a bulk operation to be processed in the background.
     """
-    if project_id not in auth.accessible_projects:
-        raise HTTPException(status_code=403, detail="Project access denied")
     
-    # Enforce RBAC
-    if req.operation_type == "status_update" and "EDIT_QUALITY_EVENT" not in auth.permissions:
-        raise HTTPException(status_code=403, detail="Permission denied to update events")
-    if req.operation_type == "assign" and "EDIT_QUALITY_EVENT" not in auth.permissions:
-         raise HTTPException(status_code=403, detail="Permission denied to reassign events")
-         
     if req.operation_type not in ["status_update", "assign", "export"]:
         raise HTTPException(status_code=400, detail="Invalid operation_type")
 
@@ -107,13 +100,12 @@ async def submit_bulk_operation(
 async def get_bulk_job_status(
     project_id: str,
     job_id: str,
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_permissions(["EDIT_QUALITY_EVENT"])),
     db: AsyncSession = Depends(get_db)
 ):
-    if project_id not in auth.accessible_projects:
-        raise HTTPException(status_code=403, detail="Project access denied")
 
-    stmt = select(BulkOperationJob).filter_by(id=job_id, tenant_id=auth.qems_tenant_id)
+    stmt = select(BulkOperationJob).filter_by(id=job_id, tenant_id=auth.qems_tenant_id,
+        project_id=project_id, submitted_by=auth.qems_user_id)
     job = (await db.execute(stmt)).scalars().first()
     
     if not job:
@@ -125,18 +117,19 @@ async def get_bulk_job_status(
 async def get_bulk_job_items(
     project_id: str,
     job_id: str,
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_permissions(["EDIT_QUALITY_EVENT"])),
     db: AsyncSession = Depends(get_db)
 ):
-    if project_id not in auth.accessible_projects:
-        raise HTTPException(status_code=403, detail="Project access denied")
 
     # Verify job exists
-    job_stmt = select(BulkOperationJob).filter_by(id=job_id, tenant_id=auth.qems_tenant_id)
+    job_stmt = select(BulkOperationJob).filter_by(id=job_id, tenant_id=auth.qems_tenant_id,
+        project_id=project_id, submitted_by=auth.qems_user_id)
     if not (await db.execute(job_stmt)).scalars().first():
         raise HTTPException(status_code=404, detail="Bulk job not found")
 
-    items_stmt = select(BulkOperationItem).filter_by(job_id=job_id)
+    items_stmt = (select(BulkOperationItem).join(QualityEvent, QualityEvent.id == BulkOperationItem.entity_id)
+                  .where(BulkOperationItem.job_id == job_id, BulkOperationItem.tenant_id == auth.qems_tenant_id,
+                         QualityEvent.tenant_id == auth.qems_tenant_id, QualityEvent.project_id == project_id))
     items = (await db.execute(items_stmt)).scalars().all()
     
     return items

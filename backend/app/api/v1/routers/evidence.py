@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, Query
 from typing import List, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.api.deps.auth import get_current_user
+from app.api.deps.auth import require_event
 from app.schemas.auth import AuthContext
 from app.core.database import get_db
 from app.services.evidence_service import EvidenceService
@@ -32,14 +32,9 @@ async def upload_evidence(
     file: UploadFile = File(...),
     title: Optional[str] = Form(None),
     description: Optional[str] = Form(None),
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_event("CREATE_QUALITY_EVENT")),
     service: EvidenceService = Depends(get_evidence_service)
 ):
-    if project_id not in auth.accessible_projects:
-        raise HTTPException(status_code=403, detail="Project access denied")
-    if "EDIT_QUALITY_EVENT" not in auth.permissions and "CREATE_QUALITY_EVENT" not in auth.permissions:
-        raise HTTPException(status_code=403, detail="Permission denied")
-
     evidence = await service.upload_evidence(
         tenant_id=auth.qems_tenant_id,
         project_id=project_id,
@@ -55,13 +50,9 @@ async def upload_evidence(
 async def list_evidence(
     project_id: str,
     event_id: str,
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_event("VIEW_QUALITY_EVENT")),
     service: EvidenceService = Depends(get_evidence_service)
 ):
-    if project_id not in auth.accessible_projects:
-        raise HTTPException(status_code=403, detail="Project access denied")
-    if "VIEW_QUALITY_EVENT" not in auth.permissions:
-        raise HTTPException(status_code=403, detail="Permission denied")
     return await service.get_evidence_list(project_id, event_id)
 
 @router.get("/{evidence_id}/download")
@@ -70,15 +61,10 @@ async def download_evidence(
     event_id: str,
     evidence_id: str,
     inline: bool = Query(False),
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_event("VIEW_QUALITY_EVENT")),
     service: EvidenceService = Depends(get_evidence_service),
     session: AsyncSession = Depends(get_db)
 ):
-    if project_id not in auth.accessible_projects:
-        raise HTTPException(status_code=403, detail="Project access denied")
-    if "VIEW_QUALITY_EVENT" not in auth.permissions:
-        raise HTTPException(status_code=403, detail="Permission denied")
-    
     url = await service.get_download_url(project_id, event_id, evidence_id, inline=inline)
     
     # Immutably log access per spec Section 9
@@ -102,14 +88,9 @@ async def delete_evidence(
     project_id: str,
     event_id: str,
     evidence_id: str,
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_event("EDIT_QUALITY_EVENT")),
     service: EvidenceService = Depends(get_evidence_service)
 ):
-    if project_id not in auth.accessible_projects:
-        raise HTTPException(status_code=403, detail="Project access denied")
-    if "EDIT_QUALITY_EVENT" not in auth.permissions:
-        raise HTTPException(status_code=403, detail="Permission denied")
-    
     await service.delete_evidence(
         tenant_id=auth.qems_tenant_id,
         project_id=project_id,

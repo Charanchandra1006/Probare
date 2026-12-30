@@ -11,7 +11,7 @@ from app.domain.exceptions import ConcurrentModificationError
 from app.services.sla_service import SLAService
 
 from app.schemas.auth import AuthContext
-from app.api.deps.auth import authorize_quality_event_access
+from app.services.access_policy import project_role, event_scope, deny
 
 class QualityEventService:
     def __init__(self):
@@ -25,21 +25,16 @@ class QualityEventService:
         project_id: str = None,
         auth_context: AuthContext = None
     ) -> Optional[QualityEvent]:
-        # Enforce Data Scope at the SQL level unless the caller has broad project-wide permissions
-        has_broad_access = bool(
-            auth_context and any(
-                p in auth_context.permissions
-                for p in ("VIEW_ALL_QUALITY_EVENTS", "REVIEW_QUALITY_EVENT", "MANAGE_PROJECT")
-            )
-        )
-        if auth_context and not has_broad_access:
-            event = await self.repository.get_with_scopes(session, id=event_id, user_id=auth_context.qems_user_id, tenant_id=tenant_id, project_id=project_id)
-        else:
-            event = await self.repository.get_with_relations(session, id=event_id, tenant_id=tenant_id, project_id=project_id)
-            
-        if event and auth_context:
-            authorize_quality_event_access(event, auth_context)
-        return event
+        from sqlalchemy import select
+        if not tenant_id or not project_id:
+            deny()
+        stmt = select(QualityEvent).filter_by(id=event_id, tenant_id=tenant_id, project_id=project_id)
+        if not auth_context or tenant_id != auth_context.qems_tenant_id:
+            deny()
+        actor = auth_context.qems_user_id
+        role = await project_role(session, tenant_id, actor, project_id, "VIEW_QUALITY_EVENT")
+        stmt = stmt.where(event_scope(tenant_id, project_id, actor, role))
+        return await session.scalar(stmt)
 
     async def list_events(
         self,
@@ -60,16 +55,14 @@ class QualityEventService:
         
         user_id = filters.pop("user_id", None) if filters else None
         
-        # Mandatory Data Scope Rule Enforcement for scoped roles (e.g., Frontline Employee)
-        has_broad_access = bool(
-            auth_context and any(
-                p in auth_context.permissions
-                for p in ("VIEW_ALL_QUALITY_EVENTS", "REVIEW_QUALITY_EVENT", "MANAGE_PROJECT")
-            )
-        )
-        if auth_context and not has_broad_access:
-            stmt = await self.repository._apply_data_scope(session, stmt, auth_context.qems_user_id)
-        
+        if not tenant_id or not project_id:
+            deny()
+        if not auth_context or tenant_id != auth_context.qems_tenant_id:
+            deny()
+        actor = auth_context.qems_user_id
+        role = await project_role(session, tenant_id, actor, project_id, "VIEW_QUALITY_EVENT")
+        stmt = stmt.where(event_scope(tenant_id, project_id, actor, role))
+
         if filters:
             assigned_to_me = filters.pop("assigned_to_me", None)
             created_by_me = filters.pop("created_by_me", None)
@@ -198,7 +191,16 @@ class QualityEventService:
         from app.models.quality import Evidence, Rebuttal, Decision, RootCause, CorrectiveAction, EffectivenessReview
         from app.models.integration import AuditEvent
 
+        from sqlalchemy import tuple_
+        tenant = events[0].tenant_id
+        if any(e.tenant_id != tenant for e in events):
+            deny()
         event_ids = [e.id for e in events]
+        pairs = [(e.project_id, e.id) for e in events]
+
+        def children(model):
+            return (model.tenant_id == tenant) & tuple_(model.project_id, model.quality_event_id).in_(pairs)
+
         user_ids = set()
         team_ids = set()
         for e in events:
@@ -208,49 +210,49 @@ class QualityEventService:
             if e.team_id: team_ids.add(e.team_id)
 
         evidences_by_event: Dict[str, list] = {eid: [] for eid in event_ids}
-        for row in (await session.execute(select(Evidence).filter(Evidence.quality_event_id.in_(event_ids), Evidence.status == "active"))).scalars().all():
+        for row in (await session.execute(select(Evidence).filter(children(Evidence), Evidence.status == "active"))).scalars().all():
             evidences_by_event.setdefault(row.quality_event_id, []).append(row)
             if row.uploaded_by_id: user_ids.add(row.uploaded_by_id)
 
         rebuttals_by_event: Dict[str, Rebuttal] = {}
-        for row in (await session.execute(select(Rebuttal).filter(Rebuttal.quality_event_id.in_(event_ids)))).scalars().all():
+        for row in (await session.execute(select(Rebuttal).filter(children(Rebuttal)))).scalars().all():
             rebuttals_by_event[row.quality_event_id] = row
             if row.submitted_by_id: user_ids.add(row.submitted_by_id)
             if row.qa_assessed_by_id: user_ids.add(row.qa_assessed_by_id)
 
         decisions_by_event: Dict[str, Decision] = {}
-        for row in (await session.execute(select(Decision).filter(Decision.quality_event_id.in_(event_ids)).order_by(Decision.created_at.desc()))).scalars().all():
+        for row in (await session.execute(select(Decision).filter(children(Decision)).order_by(Decision.created_at.desc()))).scalars().all():
             decisions_by_event.setdefault(row.quality_event_id, row)
             if row.decided_by_id: user_ids.add(row.decided_by_id)
 
         rcas_by_event: Dict[str, RootCause] = {}
-        for row in (await session.execute(select(RootCause).filter(RootCause.quality_event_id.in_(event_ids)))).scalars().all():
+        for row in (await session.execute(select(RootCause).filter(children(RootCause)))).scalars().all():
             rcas_by_event[row.quality_event_id] = row
             if row.completed_by_id: user_ids.add(row.completed_by_id)
 
         capas_by_event: Dict[str, list] = {eid: [] for eid in event_ids}
-        for row in (await session.execute(select(CorrectiveAction).filter(CorrectiveAction.quality_event_id.in_(event_ids)))).scalars().all():
+        for row in (await session.execute(select(CorrectiveAction).filter(children(CorrectiveAction)))).scalars().all():
             capas_by_event.setdefault(row.quality_event_id, []).append(row)
             if row.owner_id: user_ids.add(row.owner_id)
 
         effs_by_event: Dict[str, EffectivenessReview] = {}
-        for row in (await session.execute(select(EffectivenessReview).filter(EffectivenessReview.quality_event_id.in_(event_ids)))).scalars().all():
+        for row in (await session.execute(select(EffectivenessReview).filter(children(EffectivenessReview)))).scalars().all():
             effs_by_event[row.quality_event_id] = row
             if row.reviewed_by_id: user_ids.add(row.reviewed_by_id)
 
         audits_by_event: Dict[str, list] = {eid: [] for eid in event_ids}
-        for row in (await session.execute(select(AuditEvent).filter(AuditEvent.entity_id.in_(event_ids)).order_by(AuditEvent.created_at.desc()))).scalars().all():
+        for row in (await session.execute(select(AuditEvent).filter(AuditEvent.tenant_id == tenant, tuple_(AuditEvent.project_id, AuditEvent.entity_id).in_(pairs)).order_by(AuditEvent.created_at.desc()))).scalars().all():
             audits_by_event.setdefault(row.entity_id, []).append(row)
             if row.actor_id: user_ids.add(row.actor_id)
 
         users_map: Dict[str, str] = {}
         if user_ids:
-            for u in (await session.execute(select(User).filter(User.id.in_(list(user_ids))))).scalars().all():
+            for u in (await session.execute(select(User).filter(User.tenant_id == tenant, User.id.in_(list(user_ids))))).scalars().all():
                 users_map[u.id] = u.name
 
         teams_map: Dict[str, str] = {}
         if team_ids:
-            for t in (await session.execute(select(Team).filter(Team.id.in_(list(team_ids))))).scalars().all():
+            for t in (await session.execute(select(Team).filter(Team.tenant_id == tenant, Team.id.in_(list(team_ids))))).scalars().all():
                 teams_map[t.id] = t.name
 
         enriched = []

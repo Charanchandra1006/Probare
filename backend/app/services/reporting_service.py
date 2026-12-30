@@ -1,3 +1,4 @@
+from app.services.access_policy import project_role
 import csv
 import io
 import json
@@ -87,6 +88,7 @@ class ReportingService:
         recipients: Optional[List[str]],
         created_by: Optional[str],
     ) -> ReportTemplate:
+        await project_role(self.db, tenant_id, created_by, project_id, "EXPORT")
         template = ReportTemplate(
             id=str(uuid.uuid4()),
             tenant_id=tenant_id,
@@ -109,6 +111,7 @@ class ReportingService:
     async def ensure_default_templates(
         self, tenant_id: str, project_id: str, created_by: Optional[str] = None
     ) -> List[ReportTemplate]:
+        await project_role(self.db, tenant_id, created_by, project_id, "EXPORT")
         stmt = (
             select(ReportTemplate)
             .filter_by(tenant_id=tenant_id, project_id=project_id)
@@ -176,12 +179,12 @@ class ReportingService:
 
         users_map: Dict[str, str] = {}
         if user_ids:
-            u_rows = (await self.db.execute(select(User.id, User.name).where(User.id.in_(user_ids)))).all()
+            u_rows = (await self.db.execute(select(User.id, User.name).where(User.tenant_id == tenant_id, User.id.in_(user_ids)))).all()
             users_map = {uid: uname for uid, uname in u_rows}
 
         teams_map: Dict[str, str] = {}
         if team_ids:
-            t_rows = (await self.db.execute(select(Team.id, Team.name).where(Team.id.in_(team_ids)))).all()
+            t_rows = (await self.db.execute(select(Team.id, Team.name).where(Team.tenant_id == tenant_id, Team.id.in_(team_ids)))).all()
             teams_map = {tid: tname for tid, tname in t_rows}
 
         rca_map: Dict[str, str] = {}
@@ -189,6 +192,7 @@ class ReportingService:
             r_rows = (
                 await self.db.execute(
                     select(RootCause.quality_event_id, RootCause.primary_category).where(
+                        RootCause.tenant_id == tenant_id, RootCause.project_id == template.project_id,
                         RootCause.quality_event_id.in_(event_ids)
                     )
                 )
@@ -224,6 +228,7 @@ class ReportingService:
         self, tenant_id: str, template_id: str, project_id: str, triggered_by: Optional[str] = None
     ) -> Tuple[str, str]:
         """Generate a live CSV export for the given template and record a completed ReportRun."""
+        await project_role(self.db, tenant_id, triggered_by, project_id, "EXPORT")
         stmt = select(ReportTemplate).filter_by(id=template_id, tenant_id=tenant_id, project_id=project_id)
         template = (await self.db.execute(stmt)).scalars().first()
         if not template:
@@ -258,11 +263,12 @@ class ReportingService:
         return filename, output.getvalue()
 
     async def trigger_run(
-        self, template_id: str, tenant_id: str, triggered_by: str, trigger_type: str = "manual", export_format: str = "csv"
+        self, template_id: str, tenant_id: str, triggered_by: str, project_id: str, trigger_type: str = "manual", export_format: str = "csv"
     ) -> ReportRun:
         run_id = str(uuid.uuid4())
 
-        stmt = select(ReportTemplate).filter_by(id=template_id, tenant_id=tenant_id)
+        await project_role(self.db, tenant_id, triggered_by, project_id, "EXPORT")
+        stmt = select(ReportTemplate).filter_by(id=template_id, tenant_id=tenant_id, project_id=project_id)
         template = (await self.db.execute(stmt)).scalars().first()
         if not template:
             raise ValueError("Report Template not found")
@@ -293,11 +299,12 @@ class ReportingService:
         await self.db.commit()
 
         try:
-            template_stmt = select(ReportTemplate).filter_by(id=run.template_id)
+            template_stmt = select(ReportTemplate).filter_by(id=run.template_id, tenant_id=run.tenant_id).with_for_update(read=True)
             template = (await self.db.execute(template_stmt)).scalars().first()
             if not template:
                 raise ValueError("Report Template not found")
 
+            await project_role(self.db, run.tenant_id, run.triggered_by, template.project_id, "EXPORT")
             columns, rows, events = await self._collect_report_rows(run.tenant_id, template)
             run.row_count = len(events)
 
@@ -328,9 +335,9 @@ class ReportingService:
             )
             run.status = "completed"
         except Exception as e:
-            logger.error(f"Report run failed: {e}")
+            logger.error("Report run failed")
             run.status = "failed"
-            run.error_detail = str(e)
+            run.error_detail = "Report unavailable"
         finally:
             run.completed_at = datetime.now(timezone.utc)
             await self.db.commit()

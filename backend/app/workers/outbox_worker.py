@@ -5,17 +5,11 @@ from sqlalchemy.future import select
 from sqlalchemy import update, and_
 from datetime import datetime, timedelta, timezone
 from app.models.integration import OutboxEvent
-from app.integrations.microsoft import get_ms_graph_adapter
-from app.integrations.microsoft.ms_graph_adapter import TeamsDestination, TeamsDestinationType
-from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
 class OutboxWorker:
     MAX_RETRIES = 5
-
-    def __init__(self):
-        self.ms_graph_adapter = get_ms_graph_adapter()
 
     async def process_outbox_queue(self, session: AsyncSession, worker_id: str = "worker-1") -> None:
         """
@@ -57,29 +51,21 @@ class OutboxWorker:
             
             try:
                 if event.event_type == "SEND_TEAMS_MESSAGE":
-                    # Use webhook configuration for production teams notifications
-                    dest = TeamsDestination(
-                        destination_type=TeamsDestinationType.WORKFLOW_WEBHOOK,
-                        webhook_url=settings.TEAMS_WEBHOOK_URL
-                    )
-                    success = await self.ms_graph_adapter.send_teams_message(
-                        destination=dest,
-                        title=payload.get("title", ""),
-                        body=payload.get("body", ""),
-                        metadata=payload
-                    )
+                    # No persisted project destination binding is available.
+                    raise ValueError("Unscoped destination")
                 elif event.event_type == "SEND_EMAIL":
                     from app.models.core import User
+                    from app.models.quality import QualityEvent
+                    from app.services.access_policy import visible_event_ids
                     from app.services.email_service import EmailService
 
-                    recipient_email = (payload.get("recipient_email") or "").strip()
-                    if not recipient_email and payload.get("user_id"):
-                        user_obj = (
-                            await session.execute(select(User).filter_by(id=payload.get("user_id")))
-                        ).scalars().first()
-                        if user_obj:
-                            recipient_email = (user_obj.email or "").strip()
-
+                    recipient = payload.get("user_id")
+                    if (not event.project_id or event.aggregate_type not in ("QualityEvent", "quality_error")
+                            or not await session.scalar(visible_event_ids(event.tenant_id, recipient, event.project_id)
+                                .where(QualityEvent.id == event.aggregate_id).with_for_update(read=True))):
+                        raise ValueError("Unknown destination")
+                    recipient_email = await session.scalar(select(User.email).filter_by(
+                        id=recipient, tenant_id=event.tenant_id))
                     subject = payload.get("title") or payload.get("subject") or "Probare QEMS Notification"
                     body_text = payload.get("body", "")
                     sent, provider = await EmailService.send_email(
@@ -93,8 +79,8 @@ class OutboxWorker:
                     logger.warning(f"Unknown outbox event type: {event.event_type}")
                     success = True # Auto-complete unknown events or fail them
             except Exception as e:
-                logger.error(f"Error processing outbox event {event.id}: {e}")
-                error_message = str(e)
+                logger.error("Outbox operation failed")
+                error_message = "Operation denied or failed"
                 success = False
 
             # Update event status

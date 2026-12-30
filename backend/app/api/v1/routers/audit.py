@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
-from app.api.deps.auth import get_current_user
+from app.api.deps.auth import require_permissions
 from app.core.database import get_db
 from app.models.core import User
 from app.models.integration import AuditEvent
@@ -34,14 +34,14 @@ _CHILD_ENTITY_MODELS = {
 
 
 async def _load_quality_event_map(
-    db: AsyncSession, event_ids: set[str]
+    db: AsyncSession, event_ids: set[str], tenant, project
 ) -> Dict[str, Tuple[str, str]]:
     if not event_ids:
         return {}
     rows = (
         await db.execute(
             select(QualityEvent.id, QualityEvent.event_number, QualityEvent.title).where(
-                QualityEvent.id.in_(event_ids)
+                QualityEvent.tenant_id == tenant, QualityEvent.project_id == project, QualityEvent.id.in_(event_ids)
             )
         )
     ).all()
@@ -53,13 +53,13 @@ async def _load_quality_event_map(
 
 
 async def _resolve_audit_metadata(
-    db: AsyncSession, events: List[AuditEvent]
+    db: AsyncSession, events: List[AuditEvent], tenant, project
 ) -> tuple[Dict[str, Tuple[str, Optional[str]]], Dict[Tuple[str, str], Dict[str, Optional[str]]]]:
     actor_ids = {e.actor_id for e in events if e.actor_id and e.actor_id not in ("system", "sla_worker")}
     users_map: Dict[str, Tuple[str, Optional[str]]] = {}
     if actor_ids:
         u_rows = (
-            await db.execute(select(User.id, User.name, User.email).where(User.id.in_(actor_ids)))
+            await db.execute(select(User.id, User.name, User.email).where(User.tenant_id == tenant, User.id.in_(actor_ids)))
         ).all()
         for uid, uname, uemail in u_rows:
             users_map[uid] = (uname or uemail or uid[:8], uemail)
@@ -75,14 +75,14 @@ async def _resolve_audit_metadata(
         ids = {e.entity_id for e in events if e.entity_type == etype and e.entity_id}
         if not ids:
             continue
-        rows = (await db.execute(select(model_cls).where(model_cls.id.in_(ids)))).scalars().all()
+        rows = (await db.execute(select(model_cls).where(model_cls.tenant_id == tenant, model_cls.project_id == project, model_cls.id.in_(ids)))).scalars().all()
         for row in rows:
             parent_qe_id = getattr(row, "quality_event_id", None)
             if parent_qe_id:
                 qe_ids.add(parent_qe_id)
             child_records[(etype, row.id)] = (parent_qe_id, label_fn(row))
 
-    qe_map = await _load_quality_event_map(db, qe_ids)
+    qe_map = await _load_quality_event_map(db, qe_ids, tenant, project)
 
     entity_meta: Dict[Tuple[str, str], Dict[str, Optional[str]]] = {}
     for e in events:
@@ -127,12 +127,10 @@ async def get_audit_trail(
     action: Optional[str] = None,
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_permissions(["AUDIT"])),
     db: AsyncSession = Depends(get_db)
 ):
     """Retrieves the audit trail for a given project, optionally filtered by entity or actor."""
-    if project_id not in auth.accessible_projects:
-        raise HTTPException(status_code=403, detail="Project access denied")
 
     stmt = select(AuditEvent).filter_by(tenant_id=auth.qems_tenant_id, project_id=project_id)
 
@@ -148,7 +146,7 @@ async def get_audit_trail(
     stmt = stmt.order_by(AuditEvent.created_at.desc()).limit(limit).offset(offset)
     
     events = list((await db.execute(stmt)).scalars().all())
-    users_map, entity_meta = await _resolve_audit_metadata(db, events)
+    users_map, entity_meta = await _resolve_audit_metadata(db, events, auth.qems_tenant_id, project_id)
 
     out: List[Dict[str, Any]] = []
     for event in events:

@@ -1,3 +1,6 @@
+import hashlib
+from app.services.access_policy import project_role, require_member, tenant_reference
+from app.models.core import Team
 import json
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -140,20 +143,27 @@ async def push_sync_changes(
     svc = QualityEventService()
 
     for item in request.items:
-        scoped_idem_key = f"{auth_context.qems_tenant_id}:sync:{item.idempotency_key}"
         try:
+            payload = json.loads(item.payload_json)
+            if not isinstance(payload, dict) or item.entity_type != "quality_error" or item.operation not in ("create", "update"):
+                raise ValueError("Invalid sync operation")
+            target_project = payload.get("project_id")
+            actor, tenant = auth_context.qems_user_id, auth_context.qems_tenant_id
+            capability = "CREATE_QUALITY_EVENT" if item.operation == "create" else "EDIT_QUALITY_EVENT"
+            await project_role(db, tenant, actor, target_project, capability)
+            key = [tenant, actor, target_project, item.operation, item.entity_local_id, item.idempotency_key]
+            scoped_idem_key = "sync:" + hashlib.sha256(json.dumps(key).encode()).hexdigest()
+            payload_hash = hashlib.sha256(item.payload_json.encode()).hexdigest()
             existing_idem = (
                 await db.execute(
                     select(IdempotencyRecord).filter_by(idempotency_key=scoped_idem_key)
                 )
             ).scalars().first()
             if existing_idem and isinstance(existing_idem.response_body, dict):
+                if existing_idem.request_hash != payload_hash:
+                    raise ValueError("Conflicting sync retry")
                 results.append(SyncPushResponseItem(**existing_idem.response_body))
                 continue
-
-            payload = json.loads(item.payload_json)
-            if not isinstance(payload, dict):
-                raise ValueError("Sync payload_json must decode to a JSON object")
 
             server_id: Optional[str] = item.entity_local_id
             server_version: Optional[int] = None
@@ -161,12 +171,11 @@ async def push_sync_changes(
 
             if item.entity_type == "quality_error":
                 if item.operation == "create":
-                    target_project = payload.get("project_id") or (
-                        auth_context.accessible_projects[0] if auth_context.accessible_projects else None
-                    )
-                    if not target_project or target_project not in auth_context.accessible_projects:
-                        raise PermissionError("Target project is missing or outside caller access scope")
-
+                    for field in ("owner_id", "employee_id"):
+                        await require_member(db, tenant, target_project, payload.get(field) or actor)
+                    await tenant_reference(db, auth_context, Team, payload.get("team_id"))
+                    if payload.get("status", "Logged") not in ("Draft", "Logged"):
+                        raise ValueError("Invalid initial status")
                     event_num = await svc.next_event_number(db)
                     created_event = svc.create_event(
                         session=db,
@@ -199,7 +208,7 @@ async def push_sync_changes(
                     client_version = int(payload.get("_server_version") or 0)
                     current_event = await svc.get_event(
                         db,
-                        item.entity_local_id,
+                        item.entity_local_id, project_id=target_project,
                         tenant_id=auth_context.qems_tenant_id,
                         auth_context=auth_context,
                     )
@@ -260,7 +269,7 @@ async def push_sync_changes(
             db.add(
                 IdempotencyRecord(
                     idempotency_key=scoped_idem_key,
-                    request_hash=str(hash(item.payload_json)),
+                    request_hash=payload_hash,
                     response_status=200,
                     response_body=res_item.model_dump(),
                 )
@@ -268,13 +277,13 @@ async def push_sync_changes(
             await db.commit()
             results.append(res_item)
 
-        except Exception as e:
+        except Exception:
             await db.rollback()
             results.append(
                 SyncPushResponseItem(
                     idempotency_key=item.idempotency_key,
                     success=False,
-                    error=str(e),
+                    error="Sync operation denied or invalid",
                 )
             )
 

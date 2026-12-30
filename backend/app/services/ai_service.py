@@ -1,3 +1,4 @@
+from app.services.access_policy import project_role
 import uuid
 from typing import Dict, Any, Optional
 from datetime import datetime, timezone
@@ -49,6 +50,10 @@ class AIService:
         # Check idempotency
         existing_run = await self.run_repo.get_by_idempotency_key(self.db, idempotency_key)
         if existing_run:
+            if (existing_run.tenant_id, existing_run.project_id, existing_run.quality_event_id) != (
+                request.tenant_id, request.project_id, request.quality_event_id
+            ):
+                raise HTTPException(status_code=403, detail="Analysis unavailable")
             if existing_run.status == "COMPLETED":
                 # Return the existing successful run to prevent duplicate AI calls
                 return existing_run
@@ -101,7 +106,7 @@ class AIService:
         are held open during the external network request.
         """
         # Validate event
-        event = await self.event_repo.get(self.db, request.quality_event_id, project_id=request.project_id)
+        event = await self.event_repo.get(self.db, request.quality_event_id, tenant_id=request.tenant_id, project_id=request.project_id)
         if not event:
             raise HTTPException(status_code=404, detail="Quality Event not found")
             
@@ -110,6 +115,7 @@ class AIService:
         # 1. Start Transaction: Queue the run
         run = await self._queue_analysis(request, idempotency_key, user_id)
         
+        await project_role(self.db, request.tenant_id, user_id, request.project_id, "EDIT_QUALITY_EVENT")
         if run.status == "COMPLETED":
             # Idempotency hit: return existing insight
             insights = await self.insight_repo.get_all_by_event_and_project(self.db, request.quality_event_id, request.project_id)
@@ -139,6 +145,16 @@ class AIService:
             self.db.add(run)
             await self.db.commit()
             raise HTTPException(status_code=500, detail="AI Analysis failed unexpectedly")
+
+        # The provider call ran outside the original transaction.
+        try:
+            await project_role(self.db, request.tenant_id, user_id, request.project_id, "EDIT_QUALITY_EVENT")
+        except HTTPException:
+            run.status = "FAILED"
+            run.error_info = "Authorization changed"
+            run.completed_at = datetime.now(timezone.utc)
+            await self.db.commit()
+            raise
 
         # 4. Process Results and Persist
         

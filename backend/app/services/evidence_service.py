@@ -173,7 +173,7 @@ class EvidenceService:
                               description: Optional[str] = None) -> Evidence:
         
         # Validate Project and Event Authorization
-        event = await self.event_repo.get(self.db, event_id, project_id=project_id)
+        event = await self.event_repo.get(self.db, event_id, tenant_id=tenant_id, project_id=project_id)
         if not event:
             raise HTTPException(status_code=404, detail="Quality Event not found")
 
@@ -268,9 +268,12 @@ class EvidenceService:
 
     async def get_download_url(self, project_id: str, event_id: str, evidence_id: str, inline: bool = False) -> str:
         evidence = await self.get_evidence(project_id, event_id, evidence_id)
+        expected = f"tenant/{evidence.tenant_id}/project/{project_id}/event/{event_id}/evidence/{evidence_id}/blob"
+        if evidence.status != "active" or (evidence.storage_key or evidence.storage_path) != expected:
+            raise HTTPException(status_code=404, detail="Evidence unavailable")
         content_disposition = None if inline else f'attachment; filename="{evidence.file_name}"'
         url = await self.storage.generate_presigned_url(
-            evidence.storage_path, 
+            expected,
             expiration_seconds=3600,
             response_content_disposition=content_disposition
         )

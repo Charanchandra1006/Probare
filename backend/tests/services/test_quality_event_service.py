@@ -50,7 +50,16 @@ async def test_create_and_get_quality_event(db_session: AsyncSession, base_entit
     assert event.status == "Draft"
     assert event.version == 1
 
-    fetched_event = await service.get_event(db_session, event.id)
+    from fastapi import HTTPException
+    from app.models.core import ProjectMember
+    from app.services.auth_service import AuthService
+    with pytest.raises(HTTPException) as denied:
+        await service.get_event(db_session, event.id)
+    assert denied.value.status_code == 403
+    db_session.add(ProjectMember(project_id=event.project_id, user_id=event.employee_id, role="Frontline Employee"))
+    await db_session.flush()
+    auth = await AuthService.get_auth_context(db_session, base_entities["user"], event.tenant_id)
+    fetched_event = await service.get_event(db_session, event.id, event.tenant_id, event.project_id, auth)
     assert fetched_event.title == "Issue in Production"
 
 @pytest.mark.asyncio

@@ -29,13 +29,16 @@ class SLAWorker:
         # working-hours awareness, breach detection, and escalation rule evaluation.
         await SLAService.process_active_clocks(session=session, tenant_id=tenant_id)
         
+        # Scheduler sessions disable autoflush. Read this cycle's breaches.
+        await session.flush()
         # After processing clocks, fan out SLA notifications for newly breached clocks
-        breached_stmt = select(SLAClock).filter_by(status="breached")
+        breached_stmt = select(SLAClock).filter_by(status="breached", tenant_id=tenant_id)
         clocks = (await session.execute(breached_stmt)).scalars().all()
         
         for clock in clocks:
             # Fetch the event to get owner_id / tenant_id context
-            event = await session.get(QualityEvent, clock.quality_event_id)
+            event = await session.scalar(select(QualityEvent).filter_by(
+                id=clock.quality_event_id, project_id=clock.project_id, tenant_id=tenant_id))
             if not event:
                 continue
 

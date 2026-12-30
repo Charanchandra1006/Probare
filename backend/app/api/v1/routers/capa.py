@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
-from app.api.deps.auth import get_current_user
+from app.api.deps.auth import require_event, require_permissions
 from app.schemas.auth import AuthContext
 from app.api.deps.idempotency import get_idempotency_key
 from app.schemas.workflows import CAPACreate, CAPAUpdate, IdempotencyResponse
@@ -21,17 +21,14 @@ async def create_capa(
     project_id: str,
     event_id: str,
     payload: CAPACreate,
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_event("MANAGE_CORRECTIVE_ACTION")),
     db: AsyncSession = Depends(get_db),
     idempotency_key: str = Depends(get_idempotency_key),
     workflow_service: WorkflowService = Depends(get_workflow_service)
 ):
-    if project_id not in auth.accessible_projects:
-        raise HTTPException(status_code=403, detail="Project access denied")
-        
     from app.repositories.quality_event_repository import QualityEventRepository
     event_repo = QualityEventRepository()
-    event = await event_repo.get(db, event_id, project_id=project_id)
+    event = await event_repo.get(db, event_id, tenant_id=auth.qems_tenant_id, project_id=project_id)
     if not event:
         raise HTTPException(status_code=404, detail="Quality Event not found")
 
@@ -51,20 +48,19 @@ async def update_capa(
     project_id: str,
     action_id: str,
     payload: CAPAUpdate,
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_permissions(["MANAGE_CORRECTIVE_ACTION"])),
     db: AsyncSession = Depends(get_db),
     idempotency_key: str = Depends(get_idempotency_key),
     workflow_service: WorkflowService = Depends(get_workflow_service)
 ):
-    if project_id not in auth.accessible_projects:
-        raise HTTPException(status_code=403, detail="Project access denied")
-        
     from app.repositories.workflow_repositories import CorrectiveActionRepository
     capa_repo = CorrectiveActionRepository()
-    capa = await capa_repo.get(db, action_id)
+    capa = await capa_repo.get(db, action_id, tenant_id=auth.qems_tenant_id, project_id=project_id)
     if not capa or capa.project_id != project_id:
         raise HTTPException(status_code=404, detail="CAPA not found")
 
+    from app.services.access_policy import scoped_event
+    await scoped_event(db, auth, project_id, capa.quality_event_id, "MANAGE_CORRECTIVE_ACTION")
     result = await workflow_service.update_capa(
         session=db,
         capa=capa,

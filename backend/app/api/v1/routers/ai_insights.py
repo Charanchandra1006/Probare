@@ -3,7 +3,7 @@ from typing import List, Optional, Dict, Any
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps.auth import get_current_user
+from app.api.deps.auth import require_event
 from app.schemas.auth import AuthContext
 from app.core.database import get_db
 from app.services.ai_service import AIService
@@ -45,15 +45,9 @@ async def trigger_analysis(
     project_id: str,
     event_id: str,
     payload: AIAnalyzePayload,
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_event("EDIT_QUALITY_EVENT")),
     service: AIService = Depends(get_ai_service)
 ):
-    # Authorization
-    if project_id not in auth.accessible_projects:
-        raise HTTPException(status_code=403, detail="Project access denied")
-    if "EDIT_QUALITY_EVENT" not in auth.permissions:
-        raise HTTPException(status_code=403, detail="Permission denied")
-
     request = AIAnalysisRequest(
         analysis_type=payload.analysis_type,
         tenant_id=auth.qems_tenant_id,
@@ -72,13 +66,7 @@ async def trigger_analysis(
 async def get_insights(
     project_id: str,
     event_id: str,
-    auth: AuthContext = Depends(get_current_user),
+    auth: AuthContext = Depends(require_event("VIEW_QUALITY_EVENT")),
     service: AIService = Depends(get_ai_service)
 ):
-    # Authorization
-    if project_id not in auth.accessible_projects:
-        raise HTTPException(status_code=403, detail="Project access denied")
-    if "VIEW_QUALITY_EVENT" not in auth.permissions:
-        raise HTTPException(status_code=403, detail="Permission denied")
-    
     return await service.get_insights_for_event(project_id, event_id)

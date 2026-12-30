@@ -1,6 +1,6 @@
 # Decisions required from the Probare owner
 
-**All entries remain open except the narrow Phase 1A policy recorded below.** Please record the decision, approver, effective date, evidence and review date for each item. Supply only sanitized facts. Keep credentials, live identities, raw logs, records and private configuration out of this repository. Absence of a decision grants no access.
+**Open entries remain subject to the specific Phase 1A and 1B.1 local decisions recorded below.** Please record the decision, approver, effective date, evidence and review date for each item. Supply only sanitized facts. Keep credentials, live identities, raw logs, records and private configuration out of this repository. Absence of a decision grants no access.
 
 ## Urgent release hold
 
@@ -42,3 +42,7 @@ There is no approval for a new production action, merge, commit or next prompt i
 ## Owner decision: narrow local Phase 1A (2026-12-30)
 
 Charan approved a baseline evidence checkpoint and the strict Phase 1A grant policy. Only an existing System Administrator of the exact target project may assign non-admin roles to an existing user in the same tenant; deny self-changes, unknown users, placeholders and admin grants. Do not infer any wider management authority. The prior baseline failures remain recorded; all other decisions, production containment, deployment and release authority remain open. No live operations are authorized.
+
+## Delegated local decision: 1B.1 scoped authority (2026-12-30)
+
+Charan delegated routine technical decisions and requested independent verification, conservative local implementation and logical commits. Exact project membership supplies project authority; independent same-tenant persisted administrator binding supplies only expressly listed tenant actions. No project role expands authority to another project. An expressly authorized tenant administrator creating a brand-new project may atomically establish the initial administrator membership for that project only with an attributable audit; never grant or bootstrap authority for existing projects through this route. The approved M01 role-mutation ceiling remains unchanged. Ambiguous legacy memberships and tenant-level team/process data-scope rules do not enlarge project permissions; review scope provenance and restore only explicit approved mappings. See PHASE_1B_1.md for detailed matrix, scope and pending rollout obligations. Other identity and recovery decisions, external provider configuration, real record reconciliation and production operations are not implicitly approved.
