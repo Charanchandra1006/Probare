@@ -378,6 +378,7 @@ class ReportTemplate(Base, UUIDMixin, TimestampMixin, TenantMixin):
     Can be scheduled or run on demand.
     """
     __tablename__ = "report_templates"
+    schedule_scope = Column(String(64), nullable=True)
     project_id = Column(String(36), nullable=True, index=True)
     name = Column(String(255), nullable=False)
     description = Column(String, nullable=True)
@@ -394,6 +395,7 @@ class ReportRun(Base, UUIDMixin, TimestampMixin, TenantMixin):
     Tracks each execution of a ReportTemplate — on-demand or scheduled.
     """
     __tablename__ = "report_runs"
+    scope = Column(JSONB, nullable=True)
     template_id = Column(String(36), ForeignKey('report_templates.id', ondelete='CASCADE'), nullable=False, index=True)
     triggered_by = Column(String(36), ForeignKey('users.id', ondelete='SET NULL'), nullable=True)  # null for scheduled
     trigger_type = Column(String(50), nullable=False, default="manual")  # 'manual'|'scheduled'

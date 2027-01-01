@@ -1,4 +1,4 @@
-from app.services.access_policy import allow_transition, member_id, project_role, deny
+from app.services.access_policy import allow_transition, member_id, project_role, deny, event_scope
 from fastapi import HTTPException
 import uuid
 import logging
@@ -24,14 +24,18 @@ class BulkService:
         if operation_type not in {"export", "assign", "status_update"}:
             deny()
         capability = "EXPORT" if operation_type == "export" else "EDIT_QUALITY_EVENT"
-        await project_role(self.db, tenant_id, submitted_by, project_id, capability)
+        role = await project_role(self.db, tenant_id, submitted_by, project_id, capability)
+        if operation_type == "export" and (set(filter_criteria) - {"id", "ids", "status"} or
+                any(not isinstance(v, list) or not v or not all(isinstance(i, str) for i in v)
+                    for v in filter_criteria.values())):
+            raise HTTPException(422, "Unsupported export filter")
         if operation_type == "assign":
             operation_payload = dict(operation_payload, assignee_id=await member_id(
                 self.db, tenant_id, project_id, operation_payload.get("assignee_id")))
         job_id = str(uuid.uuid4())
         
         # 1. Evaluate filter_criteria to get the target event IDs
-        stmt = select(QualityEvent).filter_by(tenant_id=tenant_id, project_id=project_id)
+        stmt = select(QualityEvent).where(event_scope(tenant_id, project_id, submitted_by, role))
             
         if "id" in filter_criteria and filter_criteria["id"]:
             stmt = stmt.filter(QualityEvent.id.in_(filter_criteria["id"]))
@@ -94,16 +98,16 @@ class BulkService:
         capability = "EXPORT" if job.operation_type == "export" else "EDIT_QUALITY_EVENT"
         for item in items:
             try:
-                await project_role(self.db, job.tenant_id, job.submitted_by, job.project_id, capability)
+                role = await project_role(self.db, job.tenant_id, job.submitted_by, job.project_id, capability)
             except HTTPException:
                 job.status = "failed"
                 job.completed_at = datetime.now(timezone.utc)
                 await self.db.commit()
                 return
-            event = await self.db.scalar(select(QualityEvent).filter_by(
-                id=item.entity_id, tenant_id=job.tenant_id, project_id=job.project_id
+            event = await self.db.scalar(select(QualityEvent).where(
+                QualityEvent.id == item.entity_id, event_scope(job.tenant_id, job.project_id, job.submitted_by, role)
             ).with_for_update().execution_options(populate_existing=True))
-            if not event:
+            if not event or item.entity_type != "quality_error":
                 item.error_detail = "Event not found"
                 item.success = False
                 job.failure_count += 1
@@ -138,8 +142,9 @@ class BulkService:
                         new_val = {"assignee_id": assignee_id}
 
                     elif job.operation_type == "export":
-                        # Export logic (would write to S3/blob and set job.export_storage_key)
-                        pass
+                        # This API returns authorized event IDs through /items only.
+                        # Stored CSV and JSON belong to reporting_service.
+                        item.error_detail = None
                     else:
                         raise ValueError(f"Unknown operation type: {job.operation_type}")
 

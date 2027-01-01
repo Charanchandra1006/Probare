@@ -5,7 +5,6 @@ import pytest
 
 from app.api.v1.routers.audit import _resolve_audit_metadata
 from app.models.integration import AuditEvent
-from app.models.quality import Decision, Evidence
 from app.services.reporting_service import COLUMN_LABELS, DEFAULT_STANDARD_REPORTS
 
 
@@ -24,21 +23,17 @@ async def test_resolve_audit_metadata_human_readable():
 
     db = AsyncMock()
     db.execute.side_effect = [
-        SimpleNamespace(all=lambda: [(actor_id, "Charan Chandra", "charan@example.com")]),
-        SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [Evidence(id=evd_id, quality_event_id=ev_id, title="Doc", file_name="evidence.pdf", file_size=123, mime_type="application/pdf", uploaded_by_id=actor_id)])),
-        SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [Decision(id=dec_id, quality_event_id=ev_id, decision_type="QA", outcome="Upheld", rationale="Valid", decided_by_id=actor_id)])),
-        SimpleNamespace(all=lambda: [(ev_id, "QE-10011", "Missing SWIFT verification")]),
+        SimpleNamespace(all=lambda: [(evd_id, ev_id)]),
+        SimpleNamespace(all=lambda: [(dec_id, ev_id)]),
+        SimpleNamespace(all=lambda: [(ev_id, "QE-10011")]),
     ]
-
-    users_map, entity_meta = await _resolve_audit_metadata(db, events, "t1", "p1")
-
-    assert users_map[actor_id] == ("Charan Chandra", "charan@example.com")
-    assert entity_meta[("QualityEvent", ev_id)]["entity_display_id"] == "QE-10011"
-    assert entity_meta[("QualityEvent", ev_id)]["entity_label"] == "Missing SWIFT verification"
-    assert entity_meta[("Evidence", evd_id)]["entity_display_id"] == "QE-10011"
-    assert entity_meta[("Evidence", evd_id)]["entity_label"] == "evidence.pdf"
-    assert entity_meta[("Decision", dec_id)]["entity_display_id"] == "QE-10011"
-    assert entity_meta[("Decision", dec_id)]["entity_label"] == "Decision: Upheld"
+    entity_meta = await _resolve_audit_metadata(db, events, "t1", "p1")
+    assert set(entity_meta) == {(e.entity_type, e.entity_id) for e in events}
+    for key, meta in entity_meta.items():
+        assert meta["entity_display_id"] == "QE-10011"
+        assert meta["entity_label"] == key[0]
+        assert meta["event_id"] == ev_id
+    assert actor_id not in str(entity_meta)
 
 
 def test_default_standard_reports_have_valid_columns():

@@ -8,7 +8,8 @@ from app.api.deps.auth import require_permissions
 from app.schemas.auth import AuthContext
 from app.core.database import get_db
 from app.services.bulk_service import BulkService
-from app.services.audit_service import AuditService
+from app.services.audit_service import AuditService, public_status
+from app.services.access_policy import project_role, event_scope
 from app.services.workflow_service import WorkflowService
 from app.services.quality_event_service import QualityEventService
 from app.services.timeline_service import TimelineService
@@ -96,40 +97,43 @@ async def submit_bulk_operation(
 
     return job
 
+async def _results(db, auth, project, job_id):
+    tenant, actor = auth.qems_tenant_id, auth.qems_user_id
+    job = await db.scalar(select(BulkOperationJob).filter_by(
+        id=job_id, tenant_id=tenant, project_id=project, submitted_by=actor))
+    if not job or job.operation_type not in {"assign", "status_update", "export"}:
+        raise HTTPException(404, "Bulk job not found")
+    capability = "EXPORT" if job.operation_type == "export" else "EDIT_QUALITY_EVENT"
+    role = await project_role(db, tenant, actor, project, capability)
+    items = (await db.scalars(select(BulkOperationItem)
+        .join(QualityEvent, QualityEvent.id == BulkOperationItem.entity_id)
+        .where(BulkOperationItem.job_id == job_id, BulkOperationItem.tenant_id == tenant,
+               BulkOperationItem.entity_type == "quality_error", event_scope(tenant, project, actor, role)))).all()
+    if len(items) != job.total_count or len({item.entity_id for item in items}) != len(items):
+        raise HTTPException(404, "Bulk job not found")
+    return job, items
+
+
 @router.get("/{job_id}", response_model=BulkJobResponse)
-async def get_bulk_job_status(
-    project_id: str,
-    job_id: str,
+async def get_bulk_job_status(project_id: str, job_id: str,
     auth: AuthContext = Depends(require_permissions(["EDIT_QUALITY_EVENT"])),
     db: AsyncSession = Depends(get_db)
 ):
-
-    stmt = select(BulkOperationJob).filter_by(id=job_id, tenant_id=auth.qems_tenant_id,
-        project_id=project_id, submitted_by=auth.qems_user_id)
-    job = (await db.execute(stmt)).scalars().first()
-    
-    if not job:
-        raise HTTPException(status_code=404, detail="Bulk job not found")
-
+    job, _ = await _results(db, auth, project_id, job_id)
     return job
 
+
 @router.get("/{job_id}/items", response_model=List[BulkItemResponse])
-async def get_bulk_job_items(
-    project_id: str,
-    job_id: str,
+async def get_bulk_job_items(project_id: str, job_id: str,
     auth: AuthContext = Depends(require_permissions(["EDIT_QUALITY_EVENT"])),
     db: AsyncSession = Depends(get_db)
 ):
+    _, items = await _results(db, auth, project_id, job_id)
 
-    # Verify job exists
-    job_stmt = select(BulkOperationJob).filter_by(id=job_id, tenant_id=auth.qems_tenant_id,
-        project_id=project_id, submitted_by=auth.qems_user_id)
-    if not (await db.execute(job_stmt)).scalars().first():
-        raise HTTPException(status_code=404, detail="Bulk job not found")
+    def change(value):
+        status = public_status(value)
+        return {"status": status} if status else None
 
-    items_stmt = (select(BulkOperationItem).join(QualityEvent, QualityEvent.id == BulkOperationItem.entity_id)
-                  .where(BulkOperationItem.job_id == job_id, BulkOperationItem.tenant_id == auth.qems_tenant_id,
-                         QualityEvent.tenant_id == auth.qems_tenant_id, QualityEvent.project_id == project_id))
-    items = (await db.execute(items_stmt)).scalars().all()
-    
-    return items
+    return [BulkItemResponse(entity_id=item.entity_id, success=item.success,
+             error_detail="Operation unavailable" if item.error_detail else None,
+             old_value=change(item.old_value), new_value=change(item.new_value)) for item in items]

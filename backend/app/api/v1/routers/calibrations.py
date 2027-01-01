@@ -1,8 +1,8 @@
 import re
-import uuid
+from collections import Counter
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Tuple
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import List, Optional
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -19,6 +19,8 @@ from app.models.calibration import (
 from app.models.core import ProjectMember, User
 from app.models.quality import QualityEvent
 from app.schemas.auth import AuthContext
+from app.services.access_policy import PROJECT, scoped_event
+from app.services.audit_service import AuditService
 
 router = APIRouter(prefix="/projects/{project_id}/calibrations", tags=["Calibrations"])
 
@@ -26,8 +28,8 @@ _CAL_CODE_PATTERN = re.compile(r"^CAL-(\d+)$", re.IGNORECASE)
 
 
 class CalibrationCreateRequest(BaseModel):
-    title: str
-    processArea: str = "Payment Verification"
+    title: str = Field(..., max_length=255)
+    processArea: str = Field("Payment Verification", min_length=1, max_length=36)
     sampleCaseId: Optional[str] = None
     scheduledDate: Optional[str] = None
     participantIds: Optional[List[str]] = None
@@ -59,377 +61,219 @@ async def next_calibration_code(db: AsyncSession) -> str:
     return f"CAL-{max_num + 1}"
 
 
-async def _serialize_sessions(
-    db: AsyncSession, project_id: str, sessions: List[CalibrationSession]
-) -> List[dict]:
-    if not sessions:
-        return []
+async def _roster(db, tenant, project):
+    rows = (await db.execute(
+        select(User.id, User.name, ProjectMember.role).join(ProjectMember, ProjectMember.user_id == User.id)
+        .where(ProjectMember.project_id == project, User.tenant_id == tenant, User.disabled.is_(False))
+        .order_by(User.id).with_for_update(read=True)
+    )).all()
+    counts = Counter(row.id for row in rows)
+    return {row.id: row for row in rows if counts[row.id] == 1 and row.role in PROJECT["CALIBRATE"]}
 
-    tenant = sessions[0].tenant_id
-    session_ids = [s.id for s in sessions]
-    cases = (
-        await db.execute(select(CalibrationCase).filter_by(tenant_id=tenant, project_id=project_id).filter(CalibrationCase.session_id.in_(session_ids)))
-    ).scalars().all()
-    participants = (
-        await db.execute(
-            select(CalibrationParticipant).filter_by(tenant_id=tenant, project_id=project_id).filter(CalibrationParticipant.session_id.in_(session_ids))
-        )
-    ).scalars().all()
-    case_ids = [c.id for c in cases]
-    evaluations = (
-        (
-            await db.execute(
-                select(CalibrationEvaluation).filter_by(tenant_id=tenant, project_id=project_id).filter(CalibrationEvaluation.case_id.in_(case_ids))
-            )
-        )
-        .scalars()
-        .all()
-        if case_ids
-        else []
-    )
-    variances = (
-        (
-            await db.execute(
-                select(CalibrationVariance).filter_by(tenant_id=tenant, project_id=project_id).filter(CalibrationVariance.case_id.in_(case_ids))
-            )
-        )
-        .scalars()
-        .all()
-        if case_ids
-        else []
-    )
 
-    user_ids = list({p.user_id for p in participants})
-    users_map: Dict[str, str] = {}
-    roles_map: Dict[str, str] = {}
-    if user_ids:
-        for u in (await db.execute(select(User).filter(User.tenant_id == tenant, User.id.in_(user_ids)))).scalars().all():
-            users_map[u.id] = u.name
-        for pm in (
-            await db.execute(
-                select(ProjectMember).filter(
-                    ProjectMember.project_id == project_id, ProjectMember.user_id.in_(user_ids)
-                )
-            )
-        ).scalars().all():
-            roles_map[pm.user_id] = pm.role
+def _facilitates(session, auth):
+    return session.facilitator_id == auth.qems_user_id and auth.roles[0] in PROJECT["MANAGE_CALIBRATION"]
 
-    qe_ids = list({c.quality_event_id for c in cases if c.quality_event_id and c.quality_event_id != "GENERAL"})
-    qe_map: Dict[str, Tuple[str, str]] = {}
-    if qe_ids:
-        for qid, ev_num, qtitle in (
-            await db.execute(
-                select(QualityEvent.id, QualityEvent.event_number, QualityEvent.title).filter(
-                    QualityEvent.tenant_id == tenant, QualityEvent.project_id == project_id, QualityEvent.id.in_(qe_ids)
-                )
-            )
-        ).all():
-            qe_map[qid] = (ev_num or f"QE-{str(qid)[:5].upper()}", qtitle or "")
 
-    cases_by_sess: Dict[str, CalibrationCase] = {c.session_id: c for c in cases}
-    eval_by_part: Dict[str, CalibrationEvaluation] = {e.participant_id: e for e in evaluations}
-    var_by_case: Dict[str, CalibrationVariance] = {v.case_id: v for v in variances}
+async def _session(db, auth, project, sid, *, facilitator=False):
+    session = await db.scalar(select(CalibrationSession).filter_by(
+        tenant_id=auth.qems_tenant_id, project_id=project, id=sid
+    ).with_for_update().execution_options(populate_existing=True))
+    if not session or not session.facilitator_id:
+        raise HTTPException(404, "Calibration session not found")
+    if facilitator and not _facilitates(session, auth):
+        raise HTTPException(403, "Assigned facilitator required")
+    return session
 
-    out = []
-    for s in sessions:
-        c = cases_by_sess.get(s.id)
-        v = var_by_case.get(c.id) if c else None
-        sess_parts = [p for p in participants if p.session_id == s.id]
-        part_list = []
-        for p in sess_parts:
-            ev = eval_by_part.get(p.id)
-            part_list.append({
-                "id": p.user_id,
-                "name": users_map.get(p.user_id, "Auditor"),
-                "role": roles_map.get(p.user_id, "QA Auditor"),
-                "score": ev.score if ev and ev.submitted else None,
-                "submitted": bool(ev and ev.submitted),
-                "notes": ev.notes if ev else "",
-            })
 
-        sample_id = c.quality_event_id if c else ""
-        sample_num, sample_title = qe_map.get(
-            sample_id,
-            (f"QE-{str(sample_id)[:5].upper()}" if sample_id and sample_id != "GENERAL" else "", ""),
-        )
+async def _review(db, session, roster):
+    """One case and one complete, unambiguous roster. Never shrink quorum on revocation."""
+    scope = dict(tenant_id=session.tenant_id, project_id=session.project_id)
+    cases = (await db.scalars(select(CalibrationCase).filter_by(**scope, session_id=session.id))).all()
+    parts = (await db.scalars(select(CalibrationParticipant).filter_by(**scope, session_id=session.id)
+                              .order_by(CalibrationParticipant.id))).all()
+    if (len(cases) != 1 or not parts or len({p.user_id for p in parts}) != len(parts)
+            or any(p.user_id not in roster for p in parts)):
+        return None
+    case = cases[0]
+    sample = None
+    if case.quality_event_id != "GENERAL":
+        sample = await db.scalar(select(QualityEvent).filter_by(**scope, id=case.quality_event_id))
+        if not sample:
+            return None
+    evaluations = (await db.scalars(select(CalibrationEvaluation).filter_by(**scope, case_id=case.id))).all()
+    scores = {e.participant_id: e for e in evaluations}
+    if len(scores) != len(evaluations) or not set(scores) <= {p.id for p in parts}:
+        return None
+    ready = all(p.id in scores and scores[p.id].submitted and scores[p.id].score is not None
+                and 0 <= scores[p.id].score <= 100 for p in parts)
+    return case, sample, parts, scores, ready
 
-        out.append({
-            "id": s.id,
-            "sessionCode": _format_session_code(s),
-            "title": s.title,
-            "processArea": s.process_id,
-            "scheduledDate": s.scheduled_date.strftime("%Y-%m-%d") if s.scheduled_date else "",
-            "status": s.status,
-            "sampleCaseId": sample_id,
-            "sampleCaseNumber": sample_num,
-            "sampleCaseTitle": sample_title,
-            "finalCalibratedScore": v.final_calibrated_score if v and v.final_calibrated_score is not None else None,
-            "scoreVariance": v.score_variance if v and v.score_variance is not None else None,
-            "decisionRationale": v.decision_rationale if v else None,
-            "participants": part_list,
-        })
-    return out
+
+async def _serialize(db, session, auth, roster):
+    review = await _review(db, session, roster)
+    if not review:
+        return None
+    case, sample, parts, scores, ready = review
+    manage = _facilitates(session, auth)
+    if not manage and not any(p.user_id == auth.qems_user_id for p in parts):
+        return None
+    revealed = bool(session.revealed_at and session.status == "Completed" and ready)
+    variance = None
+    if revealed:
+        variance = await db.scalar(select(CalibrationVariance).filter_by(
+            tenant_id=session.tenant_id, project_id=session.project_id, case_id=case.id))
+        if not variance:
+            return None
+    people = []
+    for part in parts:
+        member = roster[part.user_id]
+        ev = scores.get(part.id)
+        submitted = bool(ev and ev.submitted)
+        visible = submitted and (revealed or part.user_id == auth.qems_user_id)
+        people.append(dict(id=part.user_id, name=member.name, role=member.role, submitted=submitted,
+                           score=ev.score if visible else None, notes=(ev.notes or "") if visible else ""))
+    return dict(id=session.id, sessionCode=_format_session_code(session), title=session.title,
+                processArea=session.process_id, scheduledDate=session.scheduled_date.strftime("%Y-%m-%d"),
+                status=session.status, sampleCaseId=case.quality_event_id,
+                sampleCaseNumber=sample.event_number if sample else "", sampleCaseTitle=sample.title if sample else "",
+                finalCalibratedScore=variance.final_calibrated_score if variance else None,
+                scoreVariance=variance.score_variance if variance else None,
+                decisionRationale=variance.decision_rationale if variance else None,
+                participants=people, canFacilitate=manage, readyToReveal=ready and not revealed,
+                revealed=revealed)
+
+
+async def _audit(db, auth, session, action):
+    await AuditService().record_action(db, entity_type="CalibrationSession", entity_id=session.id,
+        action=action, actor_id=auth.qems_user_id, tenant_id=session.tenant_id, project_id=session.project_id)
 
 
 @router.get("")
-async def list_calibrations(
-    project_id: str,
-    auth: AuthContext = Depends(require_permissions(["CALIBRATE"])),
-    db: AsyncSession = Depends(get_db),
-):
-    """List calibration sessions with participant scores, readable codes, and variance analysis."""
-    sess_res = await db.execute(
-        select(CalibrationSession)
-        .filter_by(tenant_id=auth.qems_tenant_id, project_id=project_id)
-        .order_by(CalibrationSession.created_at.desc(), CalibrationSession.scheduled_date.desc())
-    )
-    sessions = list(sess_res.scalars().all())
-    return await _serialize_sessions(db, project_id, sessions)
+async def list_calibrations(project_id: str, auth: AuthContext = Depends(require_permissions(["CALIBRATE"])),
+                            db: AsyncSession = Depends(get_db)):
+    tenant, actor = auth.qems_tenant_id, auth.qems_user_id
+    assigned = select(CalibrationParticipant.session_id).filter_by(
+        tenant_id=tenant, project_id=project_id, user_id=actor)
+    sessions = (await db.scalars(select(CalibrationSession).filter_by(tenant_id=tenant, project_id=project_id)
+                .where(CalibrationSession.facilitator_id.is_not(None),
+                       (CalibrationSession.facilitator_id == actor) | CalibrationSession.id.in_(assigned))
+                .order_by(CalibrationSession.created_at.desc(), CalibrationSession.id)
+                .with_for_update(read=True))).all()
+    roster = await _roster(db, tenant, project_id)
+    results = []
+    for session in sessions:
+        view = await _serialize(db, session, auth, roster)
+        if view:
+            results.append(view)
+    return results
 
 
-@router.post("", status_code=status.HTTP_201_CREATED)
-async def create_calibration(
-    project_id: str,
-    body: CalibrationCreateRequest,
-    auth: AuthContext = Depends(require_permissions(["MANAGE_CALIBRATION"])),
-    db: AsyncSession = Depends(get_db),
-):
-    """Create a new blind calibration session for the project."""
+@router.post("", status_code=201)
+async def create_calibration(project_id: str, body: CalibrationCreateRequest,
+                             auth: AuthContext = Depends(require_permissions(["MANAGE_CALIBRATION"])),
+                             db: AsyncSession = Depends(get_db)):
     try:
-        sched_dt = datetime.fromisoformat(body.scheduledDate) if body.scheduledDate else datetime.now(timezone.utc)
-        if sched_dt.tzinfo is None:
-            sched_dt = sched_dt.replace(tzinfo=timezone.utc)
+        scheduled = datetime.fromisoformat(body.scheduledDate) if body.scheduledDate else datetime.now(timezone.utc)
     except ValueError:
-        sched_dt = datetime.now(timezone.utc)
-
-    session_code = await next_calibration_code(db)
-    sess = CalibrationSession(
-        id=str(uuid.uuid4()),
-        session_code=session_code,
-        tenant_id=auth.qems_tenant_id,
-        project_id=project_id,
-        title=(body.title or "").strip() or f"{body.processArea} Blind Calibration",
-        scheduled_date=sched_dt,
-        process_id=body.processArea,
-        status="Scheduled",
-    )
-    db.add(sess)
-    await db.flush()
-
-    if body.sampleCaseId:
-        from app.services.access_policy import scoped_event
+        raise HTTPException(422, "Invalid scheduled date") from None
+    scope = dict(tenant_id=auth.qems_tenant_id, project_id=project_id)
+    roster = await _roster(db, auth.qems_tenant_id, project_id)
+    ids = body.participantIds
+    if ids is None:
+        ids = [uid for uid, row in roster.items() if row.role != "Quality Governance"]
+    if not ids or len(set(ids)) != len(ids) or not set(ids) <= roster.keys():
+        raise HTTPException(422, "Select eligible project evaluators")
+    if body.sampleCaseId and body.sampleCaseId != "GENERAL":
         await scoped_event(db, auth, project_id, body.sampleCaseId)
-        case_obj = CalibrationCase(
-            id=str(uuid.uuid4()),
-            tenant_id=auth.qems_tenant_id,
-            project_id=project_id,
-            session_id=sess.id,
-            quality_event_id=body.sampleCaseId,
-        )
-        db.add(case_obj)
-
-    pms = (await db.execute(select(ProjectMember).join(User, User.id == ProjectMember.user_id).where(ProjectMember.project_id == project_id, User.tenant_id == auth.qems_tenant_id))).scalars().all()
-    if body.participantIds:
-        allowed_ids = {pm.user_id for pm in pms}
-        participant_ids = [uid for uid in body.participantIds if uid in allowed_ids] or [auth.qems_user_id]
-    else:
-        participant_ids = [pm.user_id for pm in pms if "QA" in pm.role or "Admin" in pm.role] or [auth.qems_user_id]
-
-    for uid in dict.fromkeys(participant_ids):
-        db.add(CalibrationParticipant(
-            id=str(uuid.uuid4()),
-            tenant_id=auth.qems_tenant_id,
-            project_id=project_id,
-            session_id=sess.id,
-            user_id=uid,
-        ))
-
+    session = CalibrationSession(**scope, session_code=await next_calibration_code(db),
+        facilitator_id=auth.qems_user_id, title=body.title.strip() or f"{body.processArea} Blind Calibration",
+        scheduled_date=scheduled if scheduled.tzinfo else scheduled.replace(tzinfo=timezone.utc),
+        process_id=body.processArea, status="Scheduled")
+    db.add(session)
+    await db.flush()
+    db.add(CalibrationCase(**scope, session_id=session.id, quality_event_id=body.sampleCaseId or "GENERAL"))
+    db.add_all(CalibrationParticipant(**scope, session_id=session.id, user_id=uid) for uid in ids)
+    await _audit(db, auth, session, "CREATE_CALIBRATION")
+    await db.flush()
+    result = await _serialize(db, session, auth, roster)
     await db.commit()
-    serialized = await _serialize_sessions(db, project_id, [sess])
-    return serialized[0]
+    return result
 
 
 @router.post("/{session_id}/participants/{user_id}/score")
-async def submit_calibration_score(
-    project_id: str,
-    session_id: str,
-    user_id: str,
-    body: CalibrationScoreRequest,
-    auth: AuthContext = Depends(require_permissions(["CALIBRATE"])),
-    db: AsyncSession = Depends(get_db),
-):
-    """Submit an evaluator's blind score and recalculate calibration variance."""
-    from app.services.access_policy import require_member
-    await require_member(db, auth.qems_tenant_id, project_id, user_id)
-    sess = (
-        await db.execute(
-            select(CalibrationSession).filter_by(
-                id=session_id, project_id=project_id, tenant_id=auth.qems_tenant_id
-            )
-        )
-    ).scalars().first()
-    if not sess:
-        raise HTTPException(status_code=404, detail="Calibration session not found")
-
-    case_obj = (
-        await db.execute(select(CalibrationCase).filter_by(session_id=session_id, project_id=project_id, tenant_id=auth.qems_tenant_id))
-    ).scalars().first()
-    if not case_obj:
-        case_obj = CalibrationCase(
-            id=str(uuid.uuid4()),
-            tenant_id=auth.qems_tenant_id,
-            project_id=project_id,
-            session_id=session_id,
-            quality_event_id="GENERAL",
-        )
-        db.add(case_obj)
-        await db.flush()
-
-    part = (
-        await db.execute(
-            select(CalibrationParticipant).filter_by(
-                session_id=session_id, user_id=user_id, project_id=project_id, tenant_id=auth.qems_tenant_id
-            )
-        )
-    ).scalars().first()
-    if not part:
-        part = CalibrationParticipant(
-            id=str(uuid.uuid4()),
-            tenant_id=auth.qems_tenant_id,
-            project_id=project_id,
-            session_id=session_id,
-            user_id=user_id,
-        )
-        db.add(part)
-        await db.flush()
-
-    ev = (
-        await db.execute(
-            select(CalibrationEvaluation).filter_by(tenant_id=auth.qems_tenant_id, project_id=project_id, participant_id=part.id, case_id=case_obj.id)
-        )
-    ).scalars().first()
-    if ev:
-        ev.score = body.score
-        ev.notes = body.notes
-        ev.submitted = True
-    else:
-        ev = CalibrationEvaluation(
-            id=str(uuid.uuid4()),
-            tenant_id=auth.qems_tenant_id,
-            project_id=project_id,
-            participant_id=part.id,
-            case_id=case_obj.id,
-            score=body.score,
-            notes=body.notes,
-            submitted=True,
-        )
+async def submit_calibration_score(project_id: str, session_id: str, user_id: str, body: CalibrationScoreRequest,
+                                   auth: AuthContext = Depends(require_permissions(["CALIBRATE"])),
+                                   db: AsyncSession = Depends(get_db)):
+    if user_id != auth.qems_user_id:
+        raise HTTPException(403, "Submit only your own score")
+    session = await _session(db, auth, project_id, session_id)
+    review = await _review(db, session, await _roster(db, auth.qems_tenant_id, project_id))
+    if not review or not any(p.user_id == user_id for p in review[2]):
+        raise HTTPException(403, "Assigned evaluator required")
+    if session.revealed_at or session.status not in ("Scheduled", "In Progress"):
+        raise HTTPException(409, "Scoring closed")
+    case, _, parts, scores, _ = review
+    part = next(p for p in parts if p.user_id == user_id)
+    ev = scores.get(part.id)
+    if not ev:
+        ev = CalibrationEvaluation(tenant_id=session.tenant_id, project_id=project_id,
+                                   participant_id=part.id, case_id=case.id)
         db.add(ev)
-    await db.flush()
-
-    all_parts = (
-        await db.execute(select(CalibrationParticipant).filter_by(session_id=session_id, project_id=project_id, tenant_id=auth.qems_tenant_id))
-    ).scalars().all()
-    all_evals = (
-        await db.execute(select(CalibrationEvaluation).filter_by(tenant_id=auth.qems_tenant_id, project_id=project_id, case_id=case_obj.id, submitted=True))
-    ).scalars().all()
-    scores = [e.score for e in all_evals if e.score is not None]
-    avg_score = round(sum(scores) / len(scores), 1) if scores else body.score
-    variance = round((max(scores) - min(scores)), 1) if len(scores) > 1 else 0.0
-
-    var_obj = (await db.execute(select(CalibrationVariance).filter_by(tenant_id=auth.qems_tenant_id, project_id=project_id, case_id=case_obj.id))).scalars().first()
-    if var_obj:
-        var_obj.final_calibrated_score = avg_score
-        var_obj.score_variance = variance
-    else:
-        db.add(CalibrationVariance(
-            id=str(uuid.uuid4()),
-            tenant_id=auth.qems_tenant_id,
-            project_id=project_id,
-            case_id=case_obj.id,
-            final_calibrated_score=avg_score,
-            score_variance=variance,
-        ))
-
-    if len(scores) > 0:
-        sess.status = "Completed" if len(scores) >= len(all_parts) else "In Progress"
-
+    ev.score, ev.notes, ev.submitted = body.score, body.notes, True
+    session.status = "In Progress"
+    await _audit(db, auth, session, "EDIT_SCORE" if part.id in scores else "SUBMIT_SCORE")
     await db.commit()
-    return {
-        "session_id": session_id,
-        "status": sess.status,
-        "finalCalibratedScore": avg_score,
-        "scoreVariance": variance,
-    }
+    return dict(session_id=session_id, status=session.status, finalCalibratedScore=None, scoreVariance=None)
+
+
+@router.post("/{session_id}/reveal")
+async def reveal(project_id: str, session_id: str,
+                 auth: AuthContext = Depends(require_permissions(["MANAGE_CALIBRATION"])),
+                 db: AsyncSession = Depends(get_db)):
+    session = await _session(db, auth, project_id, session_id, facilitator=True)
+    roster = await _roster(db, auth.qems_tenant_id, project_id)
+    review = await _review(db, session, roster)
+    if not review or not review[-1] or session.revealed_at or session.status != "In Progress":
+        raise HTTPException(409, "Session is not ready to reveal")
+    case, _, parts, scores, _ = review
+    values = [scores[p.id].score for p in parts]
+    db.add(CalibrationVariance(tenant_id=session.tenant_id, project_id=project_id, case_id=case.id,
+        final_calibrated_score=round(sum(values) / len(values), 1),
+        score_variance=round(max(values) - min(values), 1)))
+    session.status, session.revealed_at = "Completed", datetime.now(timezone.utc)
+    await _audit(db, auth, session, "REVEAL_CALIBRATION")
+    await db.flush()
+    result = await _serialize(db, session, auth, roster)
+    await db.commit()
+    return result
 
 
 @router.patch("/{session_id}/consensus")
-async def save_calibration_consensus(
-    project_id: str,
-    session_id: str,
-    body: CalibrationConsensusRequest,
-    auth: AuthContext = Depends(require_permissions(["MANAGE_CALIBRATION"])),
-    db: AsyncSession = Depends(get_db),
-):
-    """Save the team's alignment consensus rationale for a calibration session."""
-    sess = (
-        await db.execute(
-            select(CalibrationSession).filter_by(
-                id=session_id, project_id=project_id, tenant_id=auth.qems_tenant_id
-            )
-        )
-    ).scalars().first()
-    if not sess:
-        raise HTTPException(status_code=404, detail="Calibration session not found")
-
-    case_obj = (
-        await db.execute(select(CalibrationCase).filter_by(session_id=session_id, project_id=project_id, tenant_id=auth.qems_tenant_id))
-    ).scalars().first()
-    if not case_obj:
-        case_obj = CalibrationCase(
-            id=str(uuid.uuid4()),
-            tenant_id=auth.qems_tenant_id,
-            project_id=project_id,
-            session_id=session_id,
-            quality_event_id="GENERAL",
-        )
-        db.add(case_obj)
-        await db.flush()
-
-    var_obj = (await db.execute(select(CalibrationVariance).filter_by(tenant_id=auth.qems_tenant_id, project_id=project_id, case_id=case_obj.id))).scalars().first()
-    rationale = body.decisionRationale.strip()
-    if var_obj:
-        var_obj.decision_rationale = rationale
-    else:
-        db.add(CalibrationVariance(
-            id=str(uuid.uuid4()),
-            tenant_id=auth.qems_tenant_id,
-            project_id=project_id,
-            case_id=case_obj.id,
-            decision_rationale=rationale,
-        ))
-
+async def save_calibration_consensus(project_id: str, session_id: str, body: CalibrationConsensusRequest,
+                                     auth: AuthContext = Depends(require_permissions(["MANAGE_CALIBRATION"])),
+                                     db: AsyncSession = Depends(get_db)):
+    session = await _session(db, auth, project_id, session_id, facilitator=True)
+    review = await _review(db, session, await _roster(db, auth.qems_tenant_id, project_id))
+    if not session.revealed_at or session.status != "Completed" or not review or not review[-1]:
+        raise HTTPException(409, "Reveal before recording consensus")
+    variance = await db.scalar(select(CalibrationVariance).filter_by(
+        tenant_id=session.tenant_id, project_id=project_id, case_id=review[0].id))
+    if not variance:
+        raise HTTPException(409, "Benchmark unavailable")
+    variance.decision_rationale = body.decisionRationale.strip()
+    await _audit(db, auth, session, "CALIBRATION_CONSENSUS")
     await db.commit()
-    return {"session_id": session_id, "decisionRationale": rationale}
+    return dict(session_id=session_id, decisionRationale=variance.decision_rationale)
 
 
-@router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_calibration(
-    project_id: str,
-    session_id: str,
-    auth: AuthContext = Depends(require_permissions(["MANAGE_CALIBRATION"])),
-    db: AsyncSession = Depends(get_db),
-):
-    """Delete a calibration session."""
-    sess = (
-        await db.execute(
-            select(CalibrationSession).filter_by(
-                id=session_id, project_id=project_id, tenant_id=auth.qems_tenant_id
-            )
-        )
-    ).scalars().first()
-    if not sess:
-        raise HTTPException(status_code=404, detail="Calibration session not found")
-
-    await db.delete(sess)
+@router.delete("/{session_id}", status_code=204)
+async def delete_calibration(project_id: str, session_id: str,
+                             auth: AuthContext = Depends(require_permissions(["MANAGE_CALIBRATION"])),
+                             db: AsyncSession = Depends(get_db)):
+    session = await _session(db, auth, project_id, session_id, facilitator=True)
+    if session.status != "Scheduled" or session.revealed_at:
+        raise HTTPException(409, "Retain submitted evaluations")
+    await _audit(db, auth, session, "DELETE_CALIBRATION")
+    await db.delete(session)
     await db.commit()
-    return None

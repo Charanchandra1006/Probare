@@ -252,6 +252,9 @@ export interface CalibrationParticipant {
 }
 
 export interface CalibrationSession {
+  canFacilitate?: boolean;
+  readyToReveal?: boolean;
+  revealed?: boolean;
   id: string;
   sessionCode?: string;
   title: string;

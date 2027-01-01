@@ -4,13 +4,12 @@ import io
 from pydantic import BaseModel
 from typing import Dict, Any, List, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.future import select
 
 from app.api.deps.auth import require_permissions
 from app.schemas.auth import AuthContext
-from app.core.database import get_db
+from app.core.database import get_db, AsyncSessionLocal
 from app.services.reporting_service import ReportingService
-from app.models.integration import ReportTemplate, ReportRun
+
 
 router = APIRouter(prefix="/projects/{project_id}/reports", tags=["Reporting"])
 
@@ -48,8 +47,8 @@ class ReportRunResponse(BaseModel):
     template_id: str
     status: str
     export_format: str
-    storage_key: Optional[str]
-    error_detail: Optional[str]
+    storage_key: Optional[str] = None
+    error_detail: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -62,6 +61,16 @@ def get_reporting_service(db: AsyncSession = Depends(get_db)) -> ReportingServic
     return ReportingService(db)
 
 # ---------------------------------------------------------------------------
+async def _process(run_id):
+    async with AsyncSessionLocal() as db:
+        await ReportingService(db).process_report_run(run_id)
+
+
+def _public(run):
+    return ReportRunResponse(id=run.id, template_id=run.template_id, status=run.status,
+        export_format=run.export_format, error_detail="Report unavailable" if run.status == "failed" else None)
+
+
 # Endpoints
 # ---------------------------------------------------------------------------
 
@@ -69,7 +78,7 @@ def get_reporting_service(db: AsyncSession = Depends(get_db)) -> ReportingServic
 async def create_report_template(
     project_id: str,
     req: ReportTemplateCreate,
-    auth: AuthContext = Depends(require_permissions(["EXPORT"])),
+    auth: AuthContext = Depends(require_permissions(["MANAGE_REPORT"])),
     service: ReportingService = Depends(get_reporting_service)
 ):
     """Creates a new report template."""
@@ -91,10 +100,10 @@ async def create_report_template(
 @router.get("/templates", response_model=List[ReportTemplateResponse])
 async def get_report_templates(
     project_id: str,
-    auth: AuthContext = Depends(require_permissions(["EXPORT"])),
+    auth: AuthContext = Depends(require_permissions(["LIVE_REPORT"])),
     service: ReportingService = Depends(get_reporting_service)
 ):
-    """Lists all templates for the project (auto-seeding standard templates when empty)."""
+    """Return the personal register or the authorized project catalogue."""
         
     return await service.get_templates(
         tenant_id=auth.qems_tenant_id,
@@ -107,7 +116,7 @@ async def get_report_templates(
 async def download_report_csv(
     project_id: str,
     template_id: str,
-    auth: AuthContext = Depends(require_permissions(["EXPORT"])),
+    auth: AuthContext = Depends(require_permissions(["LIVE_REPORT"])),
     service: ReportingService = Depends(get_reporting_service),
 ):
     """Generate and stream a live CSV report for the selected template."""
@@ -118,13 +127,13 @@ async def download_report_csv(
             project_id=project_id,
             triggered_by=auth.qems_user_id,
         )
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Report unavailable") from None
 
     return StreamingResponse(
         io.BytesIO(csv_text.encode("utf-8")),
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Cache-Control": "private, no-store", "Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 @router.post("/templates/{template_id}/run", response_model=ReportRunResponse, status_code=status.HTTP_202_ACCEPTED)
@@ -147,25 +156,28 @@ async def trigger_report_run(
             export_format=req.export_format
         )
         # Process in background
-        background_tasks.add_task(service.process_report_run, run.id)
-        return run
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+        background_tasks.add_task(_process, run.id)
+        return _public(run)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Report unavailable") from None
 
 @router.get("/runs/{run_id}", response_model=ReportRunResponse)
 async def get_report_run(
     project_id: str,
     run_id: str,
     auth: AuthContext = Depends(require_permissions(["EXPORT"])),
-    db: AsyncSession = Depends(get_db)
+    service: ReportingService = Depends(get_reporting_service)
 ):
-    """Checks the status of a report run."""
+    return _public(await service.read_run(auth.qems_tenant_id, project_id, auth.qems_user_id, run_id))
 
-    stmt = (select(ReportRun).join(ReportTemplate, ReportTemplate.id == ReportRun.template_id)
-            .where(ReportRun.id == run_id, ReportRun.tenant_id == auth.qems_tenant_id,
-                   ReportTemplate.tenant_id == auth.qems_tenant_id, ReportTemplate.project_id == project_id))
-    run = (await db.execute(stmt)).scalars().first()
-    if not run:
-        raise HTTPException(status_code=404, detail="Report run not found")
-        
-    return run
+
+@router.get("/runs/{run_id}/download")
+async def download_artifact(
+    project_id: str,
+    run_id: str,
+    auth: AuthContext = Depends(require_permissions(["EXPORT"])),
+    service: ReportingService = Depends(get_reporting_service)
+):
+    from fastapi.responses import JSONResponse
+    data = await service.read_run(auth.qems_tenant_id, project_id, auth.qems_user_id, run_id, download=True)
+    return JSONResponse(data, headers={"Cache-Control": "private, no-store"})

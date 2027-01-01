@@ -166,11 +166,6 @@ export const QEMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     enabled: !!activeProjectId,
     refetchInterval: 60000 
   });
-  const { data: calibrations = [] } = useQuery({
-    queryKey: ['calibrations', activeProjectId],
-    queryFn: calibrationsApi.getCalibrations,
-    enabled: !!activeProjectId,
-  });
   const { data: notifications = [] } = useQuery({
     queryKey: ['notifications', sessionData?.qems_user_id],
     queryFn: notificationsApi.getNotifications,
@@ -190,19 +185,26 @@ export const QEMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     enabled: !!activeProjectId
   });
 
+  const reviewer = projectUsers.some(u => u.id === sessionData?.qems_user_id &&
+    ['QA Auditor', 'QA Manager', 'Quality Governance', 'System Administrator'].includes(u.project_role));
+  const { data: calibrationRows = [] } = useQuery({
+    queryKey: ['calibrations', activeProjectId],
+    queryFn: () => calibrationsApi.getCalibrations(activeProjectId),
+    enabled: !!activeProjectId && reviewer,
+  });
   const { data: auditTrailRaw = [] } = useQuery({
     queryKey: ['auditTrail', activeProjectId],
-    queryFn: () => auditApi.getTrail({ limit: 50 }),
-    enabled: !!activeProjectId
+    queryFn: () => auditApi.getTrail(activeProjectId, { limit: 50 }),
+    enabled: !!activeProjectId && reviewer
   });
 
+  const calibrations = reviewer ? calibrationRows : [];
   const auditTrail: AuditEvent[] = React.useMemo(() => {
-    const userMap: Record<string, string> = {};
-    (projectUsers || []).forEach((u: any) => { userMap[u.id] = u.name; });
+    if (!reviewer) return [];
     return (auditTrailRaw || []).map((log: any) => ({
       id: log.id,
       errorId: log.entity_id,
-      who: userMap[log.actor_id] || log.actor_id || 'System',
+      who: log.actor_name || 'Project actor',
       role: 'System',
       what: log.action,
       when: log.timestamp || '',
@@ -210,7 +212,7 @@ export const QEMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       newValue: log.new_value ? (typeof log.new_value === 'string' ? log.new_value : JSON.stringify(log.new_value)) : undefined,
       reason: log.reason || undefined,
     }));
-  }, [auditTrailRaw, projectUsers]);
+  }, [auditTrailRaw, reviewer]);
 
   const slaPolicies: SLAPolicy[] = React.useMemo(() => {
     return (taxonomy?.sla_policies || []).map((p: any) => ({

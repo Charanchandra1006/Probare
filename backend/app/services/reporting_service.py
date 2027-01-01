@@ -1,17 +1,20 @@
-from app.services.access_policy import project_role
+import hashlib
+from fastapi import HTTPException
+from app.services.audit_service import AuditService
+from app.services.access_policy import project_role, event_scope, FRONTLINE
 import csv
 import io
 import json
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
-from app.integrations.storage.factory import get_storage_adapter
-from app.models.core import Team, User
+from app.integrations.storage.supabase_adapter import report_storage
+from app.models.core import Team, User, ProjectMember
 from app.models.integration import ReportRun, ReportTemplate
 from app.models.quality import QualityEvent, RootCause
 
@@ -70,6 +73,54 @@ DEFAULT_STANDARD_REPORTS: List[Dict[str, Any]] = [
 ]
 
 
+def unavailable():
+    raise HTTPException(404, "Report unavailable")
+
+
+def checksum(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def fingerprint(template):
+    return checksum([template.tenant_id, template.project_id, template.id, template.created_by,
+                     template.report_type, template.columns, template.filters, template.group_by,
+                     template.cron_schedule, template.recipients])
+
+
+def provenance(run, template):
+    return dict(project=template.project_id, template=fingerprint(template), actor=run.triggered_by,
+                run=run.id, trigger=run.trigger_type, format=run.export_format)
+
+
+def valid_spec(template):
+    return (bool(template.columns) and all(c in COLUMN_LABELS for c in template.columns)
+            and isinstance(template.filters, dict)
+            and all(key in {"status", "severity", "sla_status"} and isinstance(values, list)
+                    and all(isinstance(value, str) for value in values)
+                    for key, values in template.filters.items()))
+
+
+def usable(template):
+    return valid_spec(template) and (not (template.cron_schedule or template.recipients)
+                                     or template.schedule_scope == fingerprint(template))
+
+
+def personal_register(tenant, project):
+    spec = DEFAULT_STANDARD_REPORTS[0]
+    return ReportTemplate(id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"own/{tenant}/{project}")),
+                          tenant_id=tenant, project_id=project, name="My quality events",
+                          description="Events you own, created or are evaluated on.",
+                          report_type=spec["report_type"], columns=spec["columns"], filters={})
+
+
+def csv_text(columns, rows):
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([COLUMN_LABELS[col] for col in columns])
+    writer.writerows([row[col] for col in columns] for row in rows)
+    return output.getvalue()
+
+
 class ReportingService:
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -88,7 +139,7 @@ class ReportingService:
         recipients: Optional[List[str]],
         created_by: Optional[str],
     ) -> ReportTemplate:
-        await project_role(self.db, tenant_id, created_by, project_id, "EXPORT")
+        await project_role(self.db, tenant_id, created_by, project_id, "MANAGE_REPORT")
         template = ReportTemplate(
             id=str(uuid.uuid4()),
             tenant_id=tenant_id,
@@ -103,9 +154,13 @@ class ReportingService:
             recipients=recipients,
             created_by=created_by,
         )
+        if not valid_spec(template) or (recipients and not cron_schedule):
+            raise HTTPException(422, "Unsupported template or recipient configuration")
+        if cron_schedule:
+            await self._schedule(template, created_by)
+            template.schedule_scope = fingerprint(template)
         self.db.add(template)
         await self.db.commit()
-        await self.db.refresh(template)
         return template
 
     async def ensure_default_templates(
@@ -135,21 +190,28 @@ class ReportingService:
                     created_by=created_by,
                 )
             )
+        await self.db.flush()
+        seeded = list((await self.db.execute(stmt)).scalars().all())
         await self.db.commit()
-        return list((await self.db.execute(stmt)).scalars().all())
+        return seeded
 
     async def get_templates(
         self, tenant_id: str, project_id: str, created_by: Optional[str] = None
     ) -> List[ReportTemplate]:
-        return await self.ensure_default_templates(tenant_id, project_id, created_by=created_by)
+        role = await project_role(self.db, tenant_id, created_by, project_id, "LIVE_REPORT")
+        if role == FRONTLINE:
+            return [personal_register(tenant_id, project_id)]
+        templates = await self.ensure_default_templates(tenant_id, project_id, created_by=created_by)
+        return [tpl for tpl in templates if usable(tpl)]
 
     async def _query_events_for_template(
-        self, tenant_id: str, template: ReportTemplate
+        self, tenant_id: str, template: ReportTemplate, actor: str, role: str
     ) -> List[QualityEvent]:
         event_stmt = (
             select(QualityEvent)
-            .filter_by(tenant_id=tenant_id, project_id=template.project_id)
-            .order_by(QualityEvent.created_at.desc())
+            .where(event_scope(tenant_id, template.project_id, actor, role))
+            .order_by(QualityEvent.created_at.desc(), QualityEvent.id)
+            .execution_options(populate_existing=True)
         )
         filters = template.filters or {}
         if "status" in filters and filters["status"]:
@@ -161,25 +223,28 @@ class ReportingService:
         return list((await self.db.execute(event_stmt)).scalars().all())
 
     async def _collect_report_rows(
-        self, tenant_id: str, template: ReportTemplate
+        self, tenant_id: str, template: ReportTemplate, actor: str, role: str
     ) -> Tuple[List[str], List[Dict[str, str]], List[QualityEvent]]:
-        events = await self._query_events_for_template(tenant_id, template)
+        events = await self._query_events_for_template(tenant_id, template, actor, role)
 
         user_ids = set()
         team_ids = set()
         event_ids = set()
         for ev in events:
             event_ids.add(ev.id)
-            if ev.owner_id:
+            if "owner_name" in template.columns and ev.owner_id:
                 user_ids.add(ev.owner_id)
-            if ev.employee_id:
+            if "employee_name" in template.columns and ev.employee_id:
                 user_ids.add(ev.employee_id)
-            if ev.team_id:
+            if "team_name" in template.columns and ev.team_id:
                 team_ids.add(ev.team_id)
 
         users_map: Dict[str, str] = {}
         if user_ids:
-            u_rows = (await self.db.execute(select(User.id, User.name).where(User.tenant_id == tenant_id, User.id.in_(user_ids)))).all()
+            u_rows = (await self.db.execute(select(User.id, User.name).join(
+                ProjectMember, ProjectMember.user_id == User.id).where(
+                User.tenant_id == tenant_id, User.disabled.is_(False), ProjectMember.project_id == template.project_id,
+                User.id.in_(user_ids)))).all()
             users_map = {uid: uname for uid, uname in u_rows}
 
         teams_map: Dict[str, str] = {}
@@ -188,7 +253,7 @@ class ReportingService:
             teams_map = {tid: tname for tid, tname in t_rows}
 
         rca_map: Dict[str, str] = {}
-        if event_ids:
+        if event_ids and "root_cause" in template.columns:
             r_rows = (
                 await self.db.execute(
                     select(RootCause.quality_event_id, RootCause.primary_category).where(
@@ -206,11 +271,11 @@ class ReportingService:
                 if col == "event_number":
                     val = ev.event_number or f"QE-{str(ev.id)[:5].upper()}"
                 elif col == "owner_name":
-                    val = users_map.get(ev.owner_id, ev.owner_id or "Unassigned")
+                    val = users_map.get(ev.owner_id, "Unassigned")
                 elif col == "employee_name":
-                    val = users_map.get(ev.employee_id, ev.employee_id or "Unknown")
+                    val = users_map.get(ev.employee_id, "Unknown")
                 elif col == "team_name":
-                    val = teams_map.get(ev.team_id, ev.team_id or "")
+                    val = teams_map.get(ev.team_id, "")
                 elif col == "root_cause":
                     val = rca_map.get(ev.id, "")
                 else:
@@ -224,120 +289,133 @@ class ReportingService:
 
         return list(template.columns), rows, events
 
-    async def build_csv_export(
-        self, tenant_id: str, template_id: str, project_id: str, triggered_by: Optional[str] = None
-    ) -> Tuple[str, str]:
-        """Generate a live CSV export for the given template and record a completed ReportRun."""
-        await project_role(self.db, tenant_id, triggered_by, project_id, "EXPORT")
-        stmt = select(ReportTemplate).filter_by(id=template_id, tenant_id=tenant_id, project_id=project_id)
-        template = (await self.db.execute(stmt)).scalars().first()
-        if not template:
-            raise ValueError("Report Template not found")
+    async def _template(self, tenant, project, tid):
+        stmt = select(ReportTemplate).filter_by(id=tid, tenant_id=tenant, project_id=project)
+        template = await self.db.scalar(stmt.with_for_update(read=True).execution_options(populate_existing=True))
+        if not template or not usable(template):
+            unavailable()
+        return template
 
-        columns, rows, events = await self._collect_report_rows(tenant_id, template)
+    async def _schedule(self, template, actor):
+        if (not template.cron_schedule or not template.cron_schedule.strip() or actor != template.created_by
+                or not template.recipients or any(not value for value in template.recipients)):
+            unavailable()
+        await project_role(self.db, template.tenant_id, actor, template.project_id, "SCHEDULE_REPORT")
+        for recipient in sorted(set(template.recipients)):
+            await project_role(self.db, template.tenant_id, recipient, template.project_id, "EXPORT")
 
-        output = io.StringIO()
-        writer = csv.writer(output)
-        writer.writerow([COLUMN_LABELS.get(col, col) for col in columns])
-        for row in rows:
-            writer.writerow([row.get(col, "") for col in columns])
-
+    async def build_csv_export(self, tenant_id, template_id, project_id, triggered_by=None):
+        role = await project_role(self.db, tenant_id, triggered_by, project_id, "LIVE_REPORT")
+        if role == FRONTLINE:
+            template = personal_register(tenant_id, project_id)
+            if template.id != template_id:
+                unavailable()
+        else:
+            template = await self._template(tenant_id, project_id, template_id)
+        columns, rows, events = await self._collect_report_rows(tenant_id, template, triggered_by, role)
         now = datetime.now(timezone.utc)
-        run = ReportRun(
-            id=str(uuid.uuid4()),
-            tenant_id=tenant_id,
-            template_id=template.id,
-            triggered_by=triggered_by,
-            trigger_type="manual",
-            status="completed",
-            row_count=len(events),
-            export_format="csv",
-            started_at=now,
-            completed_at=now,
-        )
-        self.db.add(run)
+        content = csv_text(columns, rows)
+        if role != FRONTLINE:
+            self.db.add(ReportRun(tenant_id=tenant_id, template_id=template.id, triggered_by=triggered_by,
+                trigger_type="manual", status="completed", row_count=len(events), export_format="csv",
+                started_at=now, completed_at=now))
+        await AuditService().record_action(self.db, "ReportTemplate", template.id, "DOWNLOAD_CSV",
+                                           triggered_by, tenant_id, project_id)
         await self.db.commit()
-
         slug = "".join(ch.lower() if ch.isalnum() else "-" for ch in template.name).strip("-")
-        filename = f"{slug}-{now.strftime('%Y-%m-%d')}.csv"
-        return filename, output.getvalue()
+        return f"{slug}-{now:%Y-%m-%d}.csv", content
 
-    async def trigger_run(
-        self, template_id: str, tenant_id: str, triggered_by: str, project_id: str, trigger_type: str = "manual", export_format: str = "csv"
-    ) -> ReportRun:
-        run_id = str(uuid.uuid4())
-
+    async def trigger_run(self, template_id, tenant_id, triggered_by, project_id,
+                          trigger_type="manual", export_format="csv"):
+        if export_format not in ("csv", "json") or trigger_type not in ("manual", "scheduled"):
+            raise HTTPException(422, "Unsupported report request")
         await project_role(self.db, tenant_id, triggered_by, project_id, "EXPORT")
-        stmt = select(ReportTemplate).filter_by(id=template_id, tenant_id=tenant_id, project_id=project_id)
-        template = (await self.db.execute(stmt)).scalars().first()
-        if not template:
-            raise ValueError("Report Template not found")
-
-        run = ReportRun(
-            id=run_id,
-            tenant_id=tenant_id,
-            template_id=template_id,
-            triggered_by=triggered_by,
-            trigger_type=trigger_type,
-            status="pending",
-            export_format=export_format,
-        )
+        template = await self._template(tenant_id, project_id, template_id)
+        if trigger_type == "scheduled":
+            await self._schedule(template, triggered_by)
+            if template.schedule_scope != fingerprint(template):
+                unavailable()
+        run = ReportRun(id=str(uuid.uuid4()), tenant_id=tenant_id, template_id=template_id,
+                        triggered_by=triggered_by, trigger_type=trigger_type,
+                        status="pending", export_format=export_format)
+        run.scope = provenance(run, template)
         self.db.add(run)
         await self.db.commit()
-        await self.db.refresh(run)
         return run
 
-    async def process_report_run(self, run_id: str):
-        """Background processing of a report run: builds export content and uploads to configured storage."""
-        stmt = select(ReportRun).filter_by(id=run_id)
-        run = (await self.db.execute(stmt)).scalars().first()
-        if not run or run.status != "pending":
-            return
+    async def _authorize(self, run, project, viewer):
+        if (not run or not isinstance(run.scope, dict) or not run.triggered_by
+                or not project or run.scope.get("project") != project
+                or run.trigger_type not in ("manual", "scheduled") or run.export_format not in ("csv", "json")):
+            unavailable()
+        template = await self._template(run.tenant_id, project, run.template_id)
+        if run.scope != provenance(run, template):
+            unavailable()
+        recipients = (template.recipients or []) if run.trigger_type == "scheduled" else []
+        if viewer != run.triggered_by and viewer not in recipients:
+            unavailable()
+        if run.trigger_type == "scheduled":
+            await self._schedule(template, run.triggered_by)
+        role = await project_role(self.db, run.tenant_id, run.triggered_by, project, "EXPORT")
+        return template, role
 
-        run.status = "running"
+    async def _render(self, run, template, role, destination):
+        columns, rows, events = await self._collect_report_rows(run.tenant_id, template, run.triggered_by, role)
+        if run.export_format == "csv":
+            data, mime = csv_text(columns, rows), "text/csv; charset=utf-8"
+        else:
+            data = json.dumps({"columns": columns, "rows": rows, "count": len(rows)}, indent=2)
+            mime = "application/json"
+        digest = checksum([destination, run.scope, [event.id for event in events], data])
+        path = f"reports/{run.tenant_id}/{template.project_id}/{run.id}/{digest}.{run.export_format}"
+        return path, data.encode("utf-8"), mime, len(rows)
+
+    async def process_report_run(self, run_id):
+        stmt = select(ReportRun).filter_by(id=run_id, status="pending").with_for_update()
+        run = await self.db.scalar(stmt.execution_options(populate_existing=True))
+        if not run:
+            return
         run.started_at = datetime.now(timezone.utc)
+        try:
+            template, role = await self._authorize(run, (run.scope or {}).get("project"), run.triggered_by)
+            storage = report_storage()
+            path, data, mime, count = await self._render(run, template, role, storage.destination)
+            key = await storage.upload_file(io.BytesIO(data), object_name=path,
+                    content_type=mime)
+            if key != path:
+                unavailable()
+            run.storage_key, run.row_count, run.status = key, count, "completed"
+        except Exception:
+            logger.warning("Report unavailable")
+            run.status, run.error_detail = "failed", "Report unavailable"
+            run.storage_key, run.row_count = None, None
+        run.completed_at = datetime.now(timezone.utc)
         await self.db.commit()
 
+    async def read_run(self, tenant, project, actor, run_id, *, download=False):
+        await project_role(self.db, tenant, actor, project, "EXPORT")
+        stmt = select(ReportRun).filter_by(id=run_id, tenant_id=tenant)
+        run = await self.db.scalar(stmt.with_for_update(read=True).execution_options(populate_existing=True))
+        template, role = await self._authorize(run, project, actor)
+        if run.status not in {"pending", "running", "completed", "failed"}:
+            unavailable()
+        if not download and run.status != "completed":
+            return run
+        if run.status != "completed" or not run.completed_at:
+            unavailable()
         try:
-            template_stmt = select(ReportTemplate).filter_by(id=run.template_id, tenant_id=run.tenant_id).with_for_update(read=True)
-            template = (await self.db.execute(template_stmt)).scalars().first()
-            if not template:
-                raise ValueError("Report Template not found")
-
-            await project_role(self.db, run.tenant_id, run.triggered_by, template.project_id, "EXPORT")
-            columns, rows, events = await self._collect_report_rows(run.tenant_id, template)
-            run.row_count = len(events)
-
-            fmt = (run.export_format or "csv").lower()
-            if fmt == "csv":
-                out_buf = io.StringIO()
-                writer = csv.writer(out_buf)
-                writer.writerow([COLUMN_LABELS.get(col, col) for col in columns])
-                for row in rows:
-                    writer.writerow([row.get(col, "") for col in columns])
-                content_bytes = out_buf.getvalue().encode("utf-8")
-                content_type = "text/csv; charset=utf-8"
-                object_name = f"reports/{run.id}.csv"
-            elif fmt == "json":
-                payload = json.dumps({"columns": columns, "rows": rows, "count": len(rows)}, indent=2)
-                content_bytes = payload.encode("utf-8")
-                content_type = "application/json"
-                object_name = f"reports/{run.id}.json"
-            else:
-                raise ValueError(f"Unsupported export format '{run.export_format}'. Supported formats: csv, json.")
-
-            storage = get_storage_adapter()
-            run.storage_key = await storage.upload_file(
-                io.BytesIO(content_bytes),
-                object_name=object_name,
-                content_type=content_type,
-                metadata={"report_run_id": run.id, "template_id": template.id},
-            )
-            run.status = "completed"
-        except Exception as e:
-            logger.error("Report run failed")
-            run.status = "failed"
-            run.error_detail = "Report unavailable"
-        finally:
-            run.completed_at = datetime.now(timezone.utc)
-            await self.db.commit()
+            storage = report_storage()
+        except Exception:
+            raise HTTPException(503, "Report unavailable") from None
+        path, _, _, count = await self._render(run, template, role, storage.destination)
+        age = datetime.now(timezone.utc) - run.completed_at
+        if (path != run.storage_key or count != run.row_count
+                or not timedelta(0) <= age < timedelta(hours=24) - timedelta(seconds=60)):
+            unavailable()
+        if not download:
+            return run
+        try:
+            url = await storage.generate_presigned_url(path, expiration_seconds=60)
+        except Exception:
+            raise HTTPException(503, "Report unavailable") from None
+        return {"url": url, "expires_in": 60}

@@ -19,9 +19,7 @@ export const CalibrationCenter: React.FC = () => {
     events,
     taxonomy,
     projectUsers,
-    currentUser,
     sessionData,
-    currentRole,
     activeProjectId,
     setSelectedEventId,
     setActiveSection,
@@ -29,10 +27,10 @@ export const CalibrationCenter: React.FC = () => {
   } = useQEMS();
   const queryClient = useQueryClient();
 
-  const currentUserId: string =
-    sessionData?.qems_user_id ||
-    projectUsers.find((u) => u.email === currentUser.email)?.id ||
-    '';
+  const currentUserId = sessionData?.qems_user_id || '';
+  const projectRole = projectUsers.find(u => u.id === currentUserId)?.project_role;
+  const eligible = projectUsers.filter(u =>
+    ['QA Manager', 'QA Auditor', 'Quality Governance', 'System Administrator'].includes(u.project_role));
 
   const [selectedSessionId, setSelectedSessionId] = useState<string>(calibrations[0]?.id || '');
 
@@ -50,7 +48,6 @@ export const CalibrationCenter: React.FC = () => {
   const [isCreating, setIsCreating] = useState(false);
 
   // Score submission state
-  const [scoreUserId, setScoreUserId] = useState('');
   const [scoreInput, setScoreInput] = useState('');
   const [notesInput, setNotesInput] = useState('');
   const [isSubmittingScore, setIsSubmittingScore] = useState(false);
@@ -73,15 +70,13 @@ export const CalibrationCenter: React.FC = () => {
     setConsensusInput(selectedSession.decisionRationale || '');
     const parts = selectedSession.participants || [];
     const matchedCurrent = parts.find((p) => p.id === currentUserId);
-    const defaultTarget = matchedCurrent?.id || parts[0]?.id || currentUserId || '';
-    setScoreUserId(defaultTarget);
-    const targetPart = parts.find((p) => p.id === defaultTarget);
+    const targetPart = matchedCurrent;
     setScoreInput(targetPart?.score != null ? String(targetPart.score) : '');
     setNotesInput(targetPart?.notes || '');
   }, [selectedSession?.id, currentUserId]);
 
   const canManageCalibration =
-    currentRole === 'System Administrator' || currentRole === 'QA Manager';
+    projectRole === 'System Administrator' || projectRole === 'QA Manager';
 
   const openScheduleModal = () => {
     const defaultProc = processList[0] || 'Payment Verification';
@@ -89,8 +84,8 @@ export const CalibrationCenter: React.FC = () => {
     setFormTitle(`${defaultProc} Blind Calibration`);
     setFormSampleId(events[0]?.id || '');
     setFormDate(new Date().toISOString().slice(0, 10));
-    const defaultMembers = projectUsers
-      .filter((u) => u.role.includes('QA') || u.role.includes('Admin'))
+    const defaultMembers = eligible
+      .filter((u) => u.project_role === 'QA Auditor')
       .map((u) => u.id);
     setSelectedParticipantIds(defaultMembers.length > 0 ? defaultMembers : [currentUserId].filter(Boolean));
     setIsScheduleOpen(true);
@@ -110,12 +105,12 @@ export const CalibrationCenter: React.FC = () => {
     }
     setIsCreating(true);
     try {
-      const created = await calibrationsApi.createSession({
+      const created = await calibrationsApi.createSession(activeProjectId, {
         title: formTitle.trim(),
         processArea: formProcess || 'Payment Verification',
         sampleCaseId: formSampleId || undefined,
         scheduledDate: formDate || new Date().toISOString().slice(0, 10),
-        participantIds: selectedParticipantIds.length > 0 ? selectedParticipantIds : undefined,
+        participantIds: selectedParticipantIds,
       });
       await queryClient.invalidateQueries({ queryKey: ['calibrations', activeProjectId] });
       setSelectedSessionId(created.id);
@@ -140,7 +135,7 @@ export const CalibrationCenter: React.FC = () => {
     e.preventDefault();
     if (!selectedSession) return;
     const numericScore = Number(scoreInput);
-    if (Number.isNaN(numericScore) || numericScore < 0 || numericScore > 100) {
+    if (!scoreInput.trim() || Number.isNaN(numericScore) || numericScore < 0 || numericScore > 100) {
       addToast({
         type: 'warning',
         title: 'Invalid Score',
@@ -148,12 +143,12 @@ export const CalibrationCenter: React.FC = () => {
       });
       return;
     }
-    const targetUserId = scoreUserId || currentUserId;
+    const targetUserId = currentUserId;
     if (!targetUserId) return;
 
     setIsSubmittingScore(true);
     try {
-      await calibrationsApi.submitEvaluation(selectedSession.id, targetUserId, {
+      await calibrationsApi.submitEvaluation(activeProjectId, selectedSession.id, targetUserId, {
         score: numericScore,
         notes: notesInput.trim() || undefined,
       });
@@ -161,7 +156,7 @@ export const CalibrationCenter: React.FC = () => {
       addToast({
         type: 'success',
         title: 'Blind Score Recorded',
-        description: `Submitted ${numericScore}% and recalculated benchmark variance.`,
+        description: `Submitted ${numericScore}% for blind review.`,
       });
     } catch (err: any) {
       addToast({
@@ -174,11 +169,21 @@ export const CalibrationCenter: React.FC = () => {
     }
   };
 
+  const handleReveal = async () => {
+    if (!selectedSession?.canFacilitate || !selectedSession.readyToReveal) return;
+    try {
+      await calibrationsApi.reveal(activeProjectId, selectedSession.id);
+      await queryClient.invalidateQueries({ queryKey: ['calibrations', activeProjectId] });
+    } catch {
+      addToast({ type: 'error', title: 'Reveal unavailable', description: 'Refresh the session and verify the roster.' });
+    }
+  };
+
   const handleSaveConsensus = async () => {
     if (!selectedSession || !consensusInput.trim()) return;
     setIsSavingConsensus(true);
     try {
-      await calibrationsApi.saveConsensus(selectedSession.id, consensusInput.trim());
+      await calibrationsApi.saveConsensus(activeProjectId, selectedSession.id, consensusInput.trim());
       await queryClient.invalidateQueries({ queryKey: ['calibrations', activeProjectId] });
       addToast({
         type: 'success',
@@ -199,7 +204,7 @@ export const CalibrationCenter: React.FC = () => {
   const handleDeleteSession = async (sessionId: string, label: string) => {
     if (!window.confirm(`Delete calibration session ${label}?`)) return;
     try {
-      await calibrationsApi.deleteSession(sessionId);
+      await calibrationsApi.deleteSession(activeProjectId, sessionId);
       await queryClient.invalidateQueries({ queryKey: ['calibrations', activeProjectId] });
       if (selectedSessionId === sessionId) setSelectedSessionId('');
       addToast({ type: 'success', title: 'Session Deleted', description: `${label} removed.` });
@@ -223,6 +228,7 @@ export const CalibrationCenter: React.FC = () => {
   };
 
   const getAlignmentPercent = (session: any): number | null => {
+    if (!session?.revealed) return null;
     const parts = session?.participants || [];
     const scoredCount = parts.filter((p: any) => p.score != null).length;
     if (scoredCount === 0 && session?.finalCalibratedScore == null) return null;
@@ -279,13 +285,17 @@ export const CalibrationCenter: React.FC = () => {
               {avgTeamAlignment !== null ? `${avgTeamAlignment}%` : 'Pending'}
             </strong>
           </div>
-          <button
+          <button className="text-xs underline" onClick={() =>
+            queryClient.invalidateQueries({ queryKey: ['calibrations', activeProjectId] })}>
+            Refresh results
+          </button>
+          {canManageCalibration && <button
             onClick={openScheduleModal}
             className="px-3 py-1.5 bg-qems-brand hover:bg-qems-brand-dark text-white rounded text-xs font-semibold flex items-center space-x-1.5 transition"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Schedule Session</span>
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -334,7 +344,7 @@ export const CalibrationCenter: React.FC = () => {
                       >
                         {session.status}
                       </span>
-                      {canManageCalibration && (
+                      {session.canFacilitate && session.status === 'Scheduled' && (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -418,8 +428,12 @@ export const CalibrationCenter: React.FC = () => {
                 </div>
               </div>
 
-              {/* Submit Blind Score Form */}
-              <form
+              {selectedSession.canFacilitate && selectedSession.readyToReveal && (
+                <button className="rounded bg-qems-brand px-3 py-2 text-white" onClick={handleReveal}>
+                  Finalize and reveal scores
+                </button>
+              )}
+              {!selectedSession.revealed && selectedParts.some(p => p.id === currentUserId) && <form
                 onSubmit={handleSubmitScore}
                 className="p-3 rounded-md border border-qems-border bg-qems-bg-surface/70 space-y-2.5"
               >
@@ -428,32 +442,12 @@ export const CalibrationCenter: React.FC = () => {
                     Record Blind Evaluation Score
                   </span>
                   <span className="text-[10px] text-qems-text-muted">
-                    {scoredParts.length} of {selectedParts.length} evaluators scored
+                    {selectedParts.filter(p => p.submitted).length} of {selectedParts.length} evaluators scored
                   </span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 text-xs">
                   <div className="sm:col-span-4">
-                    <select
-                      value={scoreUserId}
-                      onChange={(e) => {
-                        const uid = e.target.value;
-                        setScoreUserId(uid);
-                        const existing = selectedParts.find((p) => p.id === uid);
-                        setScoreInput(existing?.score != null ? String(existing.score) : '');
-                        setNotesInput(existing?.notes || '');
-                      }}
-                      disabled={!canManageCalibration}
-                      className="w-full px-2.5 py-1.5 border border-qems-border rounded bg-qems-bg-white text-qems-text-primary disabled:opacity-75"
-                    >
-                      {selectedParts.map((p, idx) => (
-                        <option key={p.id || idx} value={p.id || ''}>
-                          {p.name} ({p.role})
-                        </option>
-                      ))}
-                      {selectedParts.length === 0 && currentUserId && (
-                        <option value={currentUserId}>{currentUser.name}</option>
-                      )}
-                    </select>
+                    <span>Your evaluation</span>
                   </div>
                   <div className="sm:col-span-2">
                     <input
@@ -487,7 +481,7 @@ export const CalibrationCenter: React.FC = () => {
                     </button>
                   </div>
                 </div>
-              </form>
+              </form>}
 
               {/* Multi-Auditor Table */}
               <div className="space-y-2.5">
@@ -532,7 +526,7 @@ export const CalibrationCenter: React.FC = () => {
                                 `${ev.score}%`
                               ) : (
                                 <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-qems-bg-surface text-qems-text-muted border border-qems-border">
-                                  Pending
+                                  {ev.submitted ? 'Submitted privately' : 'Pending'}
                                 </span>
                               )}
                             </td>
@@ -573,16 +567,16 @@ export const CalibrationCenter: React.FC = () => {
                   <span className="font-bold text-qems-text-primary block text-[11px] uppercase tracking-wider">
                     Variance & Evaluator Summary
                   </span>
-                  {scoredParts.length === 0 ? (
+                  {!selectedSession.revealed ? (
                     <p className="text-qems-text-muted leading-relaxed text-[11px]">
-                      Waiting for evaluators to submit blind scores. Variance and spread will calculate automatically once scores arrive.
+                      Peer results stay private until all evaluators submit and the facilitator reveals scores.
                     </p>
                   ) : (
                     <div className="text-[11px] text-qems-text-secondary space-y-1">
                       <p>
                         <strong>{scoredParts.length}</strong> of <strong>{selectedParts.length}</strong> scores submitted • Spread:{' '}
                         <strong className="font-mono">{selectedSession.scoreVariance ?? 0}%</strong>
-                        {selectedSession.scoreVariance != null && selectedSession.scoreVariance > 3
+                        {benchmark != null && scoredParts.some(p => p.score != null && Math.abs(p.score - benchmark) > 3)
                           ? ' (Exceeds ±3.0% tolerance — alignment discussion recommended)'
                           : ' (Within ±3.0% tolerance)'}
                       </p>
@@ -603,7 +597,7 @@ export const CalibrationCenter: React.FC = () => {
                   <span className="font-bold text-indigo-900 block text-[11px] uppercase tracking-wider">
                     Alignment Consensus Decision
                   </span>
-                  {canManageCalibration ? (
+                  {selectedSession.canFacilitate && selectedSession.revealed ? (
                     <div className="space-y-1.5">
                       <textarea
                         rows={2}
@@ -719,7 +713,7 @@ export const CalibrationCenter: React.FC = () => {
                   Enrolled Evaluators ({selectedParticipantIds.length} selected)
                 </label>
                 <div className="max-h-36 overflow-y-auto border border-qems-border rounded p-2 space-y-1 bg-qems-bg-surface/50">
-                  {projectUsers.map((u) => (
+                  {eligible.map((u) => (
                     <label
                       key={u.id}
                       className="flex items-center space-x-2 py-0.5 px-1 hover:bg-qems-bg-white rounded cursor-pointer"
@@ -731,7 +725,7 @@ export const CalibrationCenter: React.FC = () => {
                         className="rounded text-qems-brand-dark"
                       />
                       <span className="font-medium text-qems-text-primary">{u.name}</span>
-                      <span className="text-[10px] text-qems-text-muted">({u.role})</span>
+                      <span className="text-[10px] text-qems-text-muted">({u.project_role})</span>
                     </label>
                   ))}
                 </div>
@@ -747,7 +741,7 @@ export const CalibrationCenter: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={isCreating}
+                  disabled={isCreating || !selectedParticipantIds.length}
                   className="px-3.5 py-1.5 bg-qems-brand hover:bg-qems-brand-dark disabled:opacity-60 text-white rounded font-semibold inline-flex items-center space-x-1.5"
                 >
                   <Plus className="w-3.5 h-3.5" />

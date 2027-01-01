@@ -35,3 +35,15 @@ class AuditService:
         )
         session.add(audit_event)
         # Note: We do not call session.commit() here; the caller manages the transaction boundary.
+
+
+PUBLIC_ACTIONS = {"CREATE", "UPDATE", "DELETE", "SOFT_DELETE", "STATUS_CHANGED", "BULK_ASSIGN",
+                  "BULK_STATUS_UPDATE", "ASSIGN_ROLE", "CREATE_PROJECT_ADMIN"}
+
+
+def public_status(value):
+    from app.services.workflow_service import WorkflowService
+    status = value.get("status") if isinstance(value, dict) else None
+    if isinstance(status, str) and status in WorkflowService.VALID_TRANSITIONS:
+        return status
+    return None

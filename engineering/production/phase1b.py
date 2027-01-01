@@ -65,6 +65,48 @@ def configure_identity(base):
         lab.verify = verify
 
 
+def configure_derived(base):
+    harness.BASE = "3b8cc1f35dac6164fd66d37c9ba8208b7cbf8239"
+    harness.require(harness.git("rev-parse", "--verify", harness.BASE + "^{commit}").decode().strip() == harness.BASE,
+                    "verified Phase 1B.2 checkpoint required")
+    harness.TEST = "backend/tests/api/test_derived_data.py"
+    harness.SELECT["derived"] = "test_derived_data"
+    harness.SELECT["regression"] += " or test_identity or test_jwt_security or test_derived_data"
+    lab = harness.lab
+    lab.HEAD, lab.PRIOR = "k1f2a3b4c5d6", "j0e1f2a3b4c5"
+    if base:
+        return
+    lab.HEAD, lab.PRIOR = "l2a3b4c5d6e7", lab.HEAD
+    previous = lab.verify
+
+    async def verify(private, name, expected=None, marker=False):
+        await previous(private, name, expected, marker)
+        if not expected:
+            return
+        conn = await lab.connect(private, name)
+        try:
+            if expected == lab.PRIOR:
+                await conn.execute("""
+                    insert into projects(id,tenant_id,name) values ('p','p0-prior','Synthetic');
+                    insert into calibration_sessions(id,tenant_id,project_id,title,scheduled_date,process_id,status)
+                        values ('c','p0-prior','p','Held',now(),'general','Completed');
+                    insert into report_templates(id,tenant_id,project_id,name,report_type,columns,cron_schedule)
+                        values ('t','p0-prior','p','Test','Register',array['title'],'0 0 * * *');
+                    insert into report_runs(id,tenant_id,template_id,status,storage_key)
+                        values ('r','p0-prior','t','completed','legacy');
+                """)
+            elif marker:
+                harness.require(await conn.fetchval("""
+                    select count(*) from calibration_sessions c, report_runs r, report_templates t
+                    where c.id='c' and c.status='Completed' and c.facilitator_id is null
+                      and c.revealed_at is null and t.id='t' and t.cron_schedule='0 0 * * *'
+                      and t.schedule_scope is null and r.id='r' and r.storage_key='legacy'
+                      and r.scope is null""") == 1, "legacy provenance changed")
+        finally:
+            await conn.close()
+    lab.verify = verify
+
+
 def migration():
     try:
         with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
@@ -82,12 +124,13 @@ def snapshot(work, base, selection):
     (work / matrix).parent.mkdir(parents=True, exist_ok=True)
     (work / matrix).write_bytes((harness.ROOT / matrix).read_bytes())
     if base:
-        if harness.TEST.endswith("test_identity.py"):
-            harness.require(selection == "suite", "use --identity --base only for the pinned suite")
+        if harness.TEST.endswith(("test_identity.py", "test_derived_data.py")):
+            harness.require(selection == "suite", "use --base only for the pinned suite")
             (work / matrix).write_bytes(harness.git("show", harness.BASE + ":" + matrix.as_posix()))
         return original(work, base, selection)
     extras = set(harness.git("ls-files", "-o", "--exclude-standard", "--", *harness.PATHS).decode().splitlines())
     harness.require(extras <= {harness.TEST, "backend/app/services/access_policy.py",
+                               "backend/alembic/versions/l2a3b4c5d6e7_derived.py",
                                "backend/app/services/identity.py", "backend/app/services/tokens.py",
                                "backend/alembic/versions/k1f2a3b4c5d6_identity.py"}, "review extra sources")
     paths = harness.git("ls-files", "-c", "-o", "--exclude-standard", "--", *harness.PATHS)
@@ -110,13 +153,19 @@ def snapshot(work, base, selection):
 def main():
     if "--identity" in sys.argv:
         configure_identity("--base" in sys.argv)
+    if "--derived" in sys.argv:
+        configure_derived("--base" in sys.argv)
     parser = argparse.ArgumentParser()
     parser.add_argument("selection", choices=[*harness.SELECT, "fresh", "prior"])
     parser.add_argument("--base", action="store_true")
-    parser.add_argument("--identity", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--identity", action="store_true")
+    mode.add_argument("--derived", action="store_true")
     args = parser.parse_args()
     lab = harness.lab
     venv = ".venv/phase1b-identity" if args.identity else ".venv/phase1b"
+    if args.derived:
+        venv = ".venv/phase1b-derived"
     harness.require(os.name == "nt" and Path(sys.prefix) == lab.ROOT / venv
                     and lab.LAB.resolve() == lab.LAB, "use Windows Phase 1B venv")
     with tempfile.TemporaryDirectory(prefix="run-", dir=lab.LAB) as folder:
@@ -132,8 +181,9 @@ def main():
                 script, payload = lab.__file__, [private, job, db, 0, 0]
             start = time.perf_counter()
             worker = [script, "--worker"]
-            if args.identity:
-                worker = [__file__, "--worker" if job == "suite" else "--migration", "--identity"]
+            if args.identity or args.derived:
+                worker = [__file__, "--worker" if job == "suite" else "--migration",
+                          "--derived" if args.derived else "--identity"]
                 if args.base:
                     worker.append("--base")
             result = subprocess.run([sys.executable, "-I", *worker],
@@ -147,5 +197,7 @@ if __name__ == "__main__":
     if sys.argv[1:2] in (["--worker"], ["--migration"]):
         if "--identity" in sys.argv:
             configure_identity("--base" in sys.argv)
+        if "--derived" in sys.argv:
+            configure_derived("--base" in sys.argv)
         sys.exit(harness.worker() if sys.argv[1] == "--worker" else migration())
     sys.exit(main())

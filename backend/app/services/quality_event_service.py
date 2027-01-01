@@ -190,6 +190,7 @@ class QualityEventService:
         from app.models.core import User, Team
         from app.models.quality import Evidence, Rebuttal, Decision, RootCause, CorrectiveAction, EffectivenessReview
         from app.models.integration import AuditEvent
+        from app.services.audit_service import PUBLIC_ACTIONS, public_status
 
         from sqlalchemy import tuple_
         tenant = events[0].tenant_id
@@ -241,9 +242,10 @@ class QualityEventService:
             if row.reviewed_by_id: user_ids.add(row.reviewed_by_id)
 
         audits_by_event: Dict[str, list] = {eid: [] for eid in event_ids}
-        for row in (await session.execute(select(AuditEvent).filter(AuditEvent.tenant_id == tenant, tuple_(AuditEvent.project_id, AuditEvent.entity_id).in_(pairs)).order_by(AuditEvent.created_at.desc()))).scalars().all():
+        for row in (await session.execute(select(AuditEvent).filter(
+                AuditEvent.tenant_id == tenant, AuditEvent.entity_type.in_(("QualityEvent", "quality_error")),
+                AuditEvent.action.in_(PUBLIC_ACTIONS), tuple_(AuditEvent.project_id, AuditEvent.entity_id).in_(pairs)).order_by(AuditEvent.created_at.desc()))).scalars().all():
             audits_by_event.setdefault(row.entity_id, []).append(row)
-            if row.actor_id: user_ids.add(row.actor_id)
 
         users_map: Dict[str, str] = {}
         if user_ids:
@@ -362,13 +364,13 @@ class QualityEventService:
                 {
                     "id": a.id,
                     "errorId": e.id,
-                    "who": users_map.get(a.actor_id, a.actor_id),
+                    "who": "Project actor",
                     "role": "Actor",
                     "what": a.action,
                     "when": a.created_at.isoformat() if a.created_at else "",
-                    "previousValue": str(a.old_value.get("status")) if isinstance(a.old_value, dict) and "status" in a.old_value else None,
-                    "newValue": str(a.new_value.get("status")) if isinstance(a.new_value, dict) and "status" in a.new_value else None,
-                    "reason": a.reason,
+                    "previousValue": public_status(a.old_value),
+                    "newValue": public_status(a.new_value),
+                    "reason": None,
                 }
                 for a in audits_by_event.get(e.id, [])
             ]

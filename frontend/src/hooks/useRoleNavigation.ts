@@ -48,6 +48,7 @@ export const useRoleNavigation = (role: UserRole): NavItemDef[] => {
         allItems.events,
         allItems.disputes,
         allItems.evidence,
+        allItems.reports,
       ];
     case 'QA Auditor':
       return [

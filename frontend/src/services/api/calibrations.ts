@@ -1,4 +1,4 @@
-import { apiClient, ensureActiveProjectId } from './client';
+import { apiClient } from './client';
 import { CalibrationSession } from '../../types';
 
 export const formatCalibrationId = (s?: { id?: string; sessionCode?: string } | null): string => {
@@ -8,34 +8,31 @@ export const formatCalibrationId = (s?: { id?: string; sessionCode?: string } | 
 };
 
 export const calibrationsApi = {
-  getCalibrations: async (): Promise<CalibrationSession[]> => {
-    try {
-      const projectId = await ensureActiveProjectId();
-      const response = await apiClient.get(`/projects/${projectId}/calibrations`);
-      return response.data;
-    } catch {
-      return [];
-    }
+  getCalibrations: async (projectId: string): Promise<CalibrationSession[]> => {
+    const response = await apiClient.get(`/projects/${projectId}/calibrations`);
+    return response.data;
   },
 
-  createSession: async (data: {
+  reveal: async (projectId: string, sessionId: string) =>
+    (await apiClient.post(`/projects/${projectId}/calibrations/${sessionId}/reveal`)).data,
+
+  createSession: async (projectId: string, data: {
     title: string;
     processArea: string;
     sampleCaseId?: string;
     scheduledDate?: string;
     participantIds?: string[];
   }): Promise<CalibrationSession> => {
-    const projectId = await ensureActiveProjectId();
     const response = await apiClient.post(`/projects/${projectId}/calibrations`, data);
     return response.data;
   },
 
   submitEvaluation: async (
+    projectId: string,
     sessionId: string,
     userId: string,
     scoreData: { score: number; notes?: string }
   ): Promise<any> => {
-    const projectId = await ensureActiveProjectId();
     const response = await apiClient.post(
       `/projects/${projectId}/calibrations/${sessionId}/participants/${userId}/score`,
       scoreData
@@ -43,8 +40,7 @@ export const calibrationsApi = {
     return response.data;
   },
 
-  saveConsensus: async (sessionId: string, decisionRationale: string): Promise<any> => {
-    const projectId = await ensureActiveProjectId();
+  saveConsensus: async (projectId: string, sessionId: string, decisionRationale: string): Promise<any> => {
     const response = await apiClient.patch(
       `/projects/${projectId}/calibrations/${sessionId}/consensus`,
       { decisionRationale }
@@ -52,8 +48,7 @@ export const calibrationsApi = {
     return response.data;
   },
 
-  deleteSession: async (sessionId: string): Promise<void> => {
-    const projectId = await ensureActiveProjectId();
+  deleteSession: async (projectId: string, sessionId: string): Promise<void> => {
     await apiClient.delete(`/projects/${projectId}/calibrations/${sessionId}`);
   },
 };

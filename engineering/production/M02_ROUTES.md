@@ -74,24 +74,26 @@ Each row is a test obligation, not a claim of coverage. P requires one exact mem
 | PATCH /api/v1/admin/ai-config/{config_id}/capability-flags | T WRITE_AI_CONFIG | persisted admin, own tenant | project admin or foreign parent |
 | PATCH /api/v1/admin/ai-config/{config_id}/capability-caps | T WRITE_AI_CONFIG | persisted admin, own tenant | project admin or foreign parent |
 | GET /api/v1/admin/ai-invocations | T READ_AI_USAGE | persisted admin, own tenant | project admin or foreign parent |
-| POST /api/v1/projects/{project_id}/bulk/ | P bulk edit | allowed role and local IDs | sibling role or foreign ID |
-| GET /api/v1/projects/{project_id}/bulk/{job_id} | P bulk edit + owner | allowed role and local IDs | sibling role or foreign ID |
-| GET /api/v1/projects/{project_id}/bulk/{job_id}/items | P bulk edit + owner | allowed role and local IDs | sibling role or foreign ID |
-| POST /api/v1/projects/{project_id}/reports/templates | P EXPORT M05 | allowed role and local IDs | sibling role or foreign ID |
-| GET /api/v1/projects/{project_id}/reports/templates | P EXPORT M05 | allowed role and local IDs | sibling role or foreign ID |
-| GET /api/v1/projects/{project_id}/reports/templates/{template_id}/download | P EXPORT M05 | allowed role and local IDs | sibling role or foreign ID |
-| POST /api/v1/projects/{project_id}/reports/templates/{template_id}/run | P EXPORT M05 | allowed role and local IDs | sibling role or foreign ID |
-| GET /api/v1/projects/{project_id}/reports/runs/{run_id} | P EXPORT M05 | allowed role and local IDs | sibling role or foreign ID |
-| GET /api/v1/projects/{project_id}/audit-trail | P AUDIT M05 | allowed role and local IDs | sibling role or foreign ID |
+| POST /api/v1/projects/{project_id}/bulk/ | P bulk edit and EXPORT for exports | allowed role and local IDs | sibling role or foreign ID |
+| GET /api/v1/projects/{project_id}/bulk/{job_id} | P bulk edit + owner and EXPORT for exports | allowed role and local IDs | sibling role or foreign ID |
+| GET /api/v1/projects/{project_id}/bulk/{job_id}/items | P bulk edit + owner and EXPORT for exports | allowed role and local IDs | sibling role or foreign ID |
+| POST /api/v1/projects/{project_id}/reports/templates | P MANAGE_REPORT and SCHEDULE_REPORT for cron | allowed role and local IDs | sibling role or foreign ID |
+| GET /api/v1/projects/{project_id}/reports/templates | P LIVE_REPORT, frontline personal register only | allowed role and local IDs | sibling role or foreign ID |
+| GET /api/v1/projects/{project_id}/reports/templates/{template_id}/download | P LIVE_REPORT and event scope | allowed role and local IDs | sibling role or foreign ID |
+| POST /api/v1/projects/{project_id}/reports/templates/{template_id}/run | P EXPORT | current role and validated template | sibling template, unknown filters |
+| GET /api/v1/projects/{project_id}/reports/runs/{run_id} | P EXPORT and run scope | actor or scheduled recipient | other local reviewer |
+| GET /api/v1/projects/{project_id}/reports/runs/{run_id}/download | P EXPORT and provenance | current authorized artifact | expired, changed, unbound or revoked |
+| GET /api/v1/projects/{project_id}/audit-trail | P AUDIT | scoped event or validated child, status only | sibling parent, actor lookup, arbitrary changes |
 | GET /api/v1/projects/{project_id}/rag/documents | P view | allowed role and local IDs | sibling role or foreign ID |
 | POST /api/v1/projects/{project_id}/rag/documents | P MANAGE_SOP | allowed role and local IDs | sibling role or foreign ID |
 | DELETE /api/v1/projects/{project_id}/rag/documents/{document_id} | P MANAGE_SOP | allowed role and local IDs | sibling role or foreign ID |
 | POST /api/v1/projects/{project_id}/rag/advise | E view | allowed actor and visible row | unrelated row or sibling child |
-| GET /api/v1/projects/{project_id}/calibrations | P CALIBRATE M06 | allowed role and local IDs | sibling role or foreign ID |
-| POST /api/v1/projects/{project_id}/calibrations | P MANAGE_CALIBRATION M06 | allowed role and local IDs | sibling role or foreign ID |
-| POST /api/v1/projects/{project_id}/calibrations/{session_id}/participants/{user_id}/score | P CALIBRATE M06 | allowed role and local IDs | sibling role or foreign ID |
-| PATCH /api/v1/projects/{project_id}/calibrations/{session_id}/consensus | P MANAGE_CALIBRATION M06 | allowed role and local IDs | sibling role or foreign ID |
-| DELETE /api/v1/projects/{project_id}/calibrations/{session_id} | P MANAGE_CALIBRATION M06 | allowed role and local IDs | sibling role or foreign ID |
+| GET /api/v1/projects/{project_id}/calibrations | P CALIBRATE | assigned evaluator or facilitator | unrelated session or premature scores |
+| POST /api/v1/projects/{project_id}/calibrations | P MANAGE_CALIBRATION | eligible participants and local case | invalid roster or sibling case |
+| POST /api/v1/projects/{project_id}/calibrations/{session_id}/participants/{user_id}/score | P CALIBRATE | assigned self before reveal | peer, unassigned or closed |
+| POST /api/v1/projects/{project_id}/calibrations/{session_id}/reveal | P MANAGE_CALIBRATION | assigned facilitator with all submissions | premature or unrelated |
+| PATCH /api/v1/projects/{project_id}/calibrations/{session_id}/consensus | P MANAGE_CALIBRATION | facilitator rationale after reveal | premature or unrelated |
+| DELETE /api/v1/projects/{project_id}/calibrations/{session_id} | P MANAGE_CALIBRATION | facilitator, scheduled session | submitted or unrelated |
 | GET /health | Public | anonymous metadata | no private fields |
 | GET /health/live | Public | anonymous metadata | no private fields |
 | GET /health/ready | Public | anonymous metadata | no private fields |

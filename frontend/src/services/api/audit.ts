@@ -1,8 +1,7 @@
-import { apiClient, ensureActiveProjectId } from './client';
+import { apiClient } from './client';
 
 export const auditApi = {
-  getTrail: async (params?: Record<string, any>) => {
-    const projectId = await ensureActiveProjectId();
+  getTrail: async (projectId: string, params?: Record<string, any>) => {
     const response = await apiClient.get(`/projects/${projectId}/audit-trail`, { params });
     return response.data;
   },

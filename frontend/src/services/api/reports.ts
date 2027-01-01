@@ -1,28 +1,24 @@
-import { apiClient, ensureActiveProjectId } from './client';
+import { apiClient } from './client';
 
 export const reportsApi = {
-  getTemplates: async () => {
-    const projectId = await ensureActiveProjectId();
+  getTemplates: async (projectId: string) => {
     const response = await apiClient.get(`/projects/${projectId}/reports/templates`);
     return response.data;
   },
 
-  createTemplate: async (data: any) => {
-    const projectId = await ensureActiveProjectId();
+  createTemplate: async (projectId: string, data: any) => {
     const response = await apiClient.post(`/projects/${projectId}/reports/templates`, data);
     return response.data;
   },
 
-  triggerRun: async (templateId: string, format: string = 'csv') => {
-    const projectId = await ensureActiveProjectId();
+  triggerRun: async (projectId: string, templateId: string, format: string = 'csv') => {
     const response = await apiClient.post(`/projects/${projectId}/reports/templates/${templateId}/run`, {
       export_format: format,
     });
     return response.data;
   },
 
-  downloadTemplateCsv: async (templateId: string, fallbackName: string): Promise<{ blob: Blob; filename: string }> => {
-    const projectId = await ensureActiveProjectId();
+  downloadTemplateCsv: async (projectId: string, templateId: string, fallbackName: string): Promise<{ blob: Blob; filename: string }> => {
     const response = await apiClient.get(`/projects/${projectId}/reports/templates/${templateId}/download`, {
       responseType: 'blob',
     });
@@ -32,8 +28,7 @@ export const reportsApi = {
     return { blob: response.data, filename };
   },
 
-  getRunStatus: async (runId: string) => {
-    const projectId = await ensureActiveProjectId();
+  getRunStatus: async (projectId: string, runId: string) => {
     const response = await apiClient.get(`/projects/${projectId}/reports/runs/${runId}`);
     return response.data;
   },

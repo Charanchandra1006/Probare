@@ -212,7 +212,11 @@ async def test_derived_boundaries(client, scope):
         allowed = await client.get(f"{PROJECTS}/{project.id}/{suffix}", headers=auth)
         assert allowed.status_code == 200
         denied = await client.get(f"{PROJECTS}/{sibling.id}/{suffix}", headers=auth)
-        assert denied.status_code == 403
+        if suffix == "reports/templates":
+            assert denied.status_code == 200 and len(denied.json()) == 1
+            assert denied.json()[0]["id"] not in {t["id"] for t in allowed.json()}
+        else:
+            assert denied.status_code == 403
 
 
 async def test_notification_scope(client, db_session, security_data):
@@ -244,6 +248,7 @@ async def test_capability_matrix(db_session, scope):
         "SUBMIT_REBUTTAL": "FS", "PERFORM_RCA": "FAMGS", "MANAGE_CORRECTIVE_ACTION": "FMGS",
         "PERFORM_EFFECTIVENESS_REVIEW": "MGS", "MANAGE_SOP": "MS", "MANAGE_CALIBRATION": "MS",
         "CALIBRATE": "AMGS", "EXPORT": "AMGS", "AUDIT": "AMGS", "MANAGE_PROJECT": "S",
+        "LIVE_REPORT": "FAMGS", "MANAGE_REPORT": "MGS", "SCHEDULE_REPORT": "MGS",
         "EXECUTIVE": "MGS", "REOPEN": "MGS",
     }
     assert set(allowed) == set(PROJECT)
@@ -292,7 +297,26 @@ async def test_forged_assignee(client, security_data):
 
 
 @pytest.mark.parametrize("revoke", [False, True])
-async def test_report_job_scope(client, db_session, scope, revoke):
+async def test_report_job_scope(client, db_session, scope, revoke, monkeypatch):
+    # Report uploads now require a private, create-only destination. Exercise
+    # the actual report adapter with an inert transport instead of the MinIO stub.
+    import httpx
+    from app.core.config import settings
+    writes = {}
+    def handle(request):
+        path = request.url.path
+        if request.method == "GET" and path == "/storage/v1/bucket/isolated":
+            return httpx.Response(200, json={"id":"isolated","name":"isolated","public":False})
+        assert request.method == "POST" and path.startswith("/storage/v1/object/isolated/reports/")
+        assert request.headers["x-upsert"] == "false" and path not in writes
+        writes[path] = request.content
+        return httpx.Response(200, json={"Key":path.removeprefix("/storage/v1/object/")})
+
+    client_class = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client_class(transport=httpx.MockTransport(handle), **kw))
+    for name, value in dict(STORAGE_PROVIDER="supabase", SUPABASE_URL="https://synthetic.supabase.co",
+                            SUPABASE_SERVICE_ROLE_KEY="inert", SUPABASE_STORAGE_BUCKET="isolated").items():
+        monkeypatch.setattr(settings, name, value)
     from sqlalchemy import delete
     from app.services.reporting_service import ReportingService
 
@@ -316,6 +340,7 @@ async def test_report_job_scope(client, db_session, scope, revoke):
     await db_session.refresh(run)
     assert run.status == ("failed" if revoke else "completed")
     assert bool(run.storage_key) is not revoke
+    assert len(writes) == int(not revoke)
     assert (await client.get(f"{url}/runs/{run.id}", headers=headers(qa))).status_code == (403 if revoke else 200)
 
 
@@ -452,7 +477,11 @@ async def test_unbound_legacy_rule(client, security_data, db_session, kind):
         assert event.id not in {row["id"] for row in listing.json()["items"]}
         assert (await client.get(f"{url}/{event.id}", headers=auth)).status_code == 404
         assert (await client.patch(f"{url}/{event.id}", headers=auth, json={"title": "No"})).status_code == 403
-        assert (await client.get(f"{PROJECTS}/{event.project_id}/reports/templates", headers=auth)).status_code == 403
+        templates = f"{PROJECTS}/{event.project_id}/reports/templates"
+        register = (await client.get(templates, headers=auth)).json()
+        assert len(register) == 1
+        export = await client.get(f"{templates}/{register[0]['id']}/download", headers=auth)
+        assert export.status_code == 200 and event.event_number not in export.text
     sync = await client.get("/api/v1/sync/changes", headers=auth)
     assert [row["id"] for row in sync.json()["changes"]["quality_error"]["upserts"]] == [security_data["e1"].id]
 

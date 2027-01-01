@@ -39,24 +39,28 @@ const formatAuditAction = (action: string): string =>
     .replace(/\b\w/g, (c) => c.toUpperCase());
 
 export const ReportsAudits: React.FC = () => {
-  const { addToast, activeProjectId, setSelectedEventId, setActiveSection } = useQEMS();
+  const { addToast, activeProjectId, sessionData, projectUsers, setSelectedEventId, setActiveSection } = useQEMS();
+  const role = projectUsers.find(u => u.id === sessionData?.qems_user_id)?.project_role;
+  const canAudit = ['QA Manager', 'QA Auditor', 'Quality Governance', 'System Administrator'].includes(role);
   const [activeTab, setActiveTab] = useState<'reports' | 'audit'>('reports');
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
   const { data: templates = [], isLoading: isLoadingTemplates } = useQuery({
     queryKey: ['reportTemplates', activeProjectId],
-    queryFn: reportsApi.getTemplates,
+    queryFn: () => reportsApi.getTemplates(activeProjectId),
+    enabled: !!activeProjectId,
   });
 
   const { data: auditTrail = [], isLoading: isLoadingAudit } = useQuery({
     queryKey: ['auditTrail', activeProjectId],
-    queryFn: () => auditApi.getTrail({ limit: 50 }),
+    queryFn: () => auditApi.getTrail(activeProjectId, { limit: 50 }),
+    enabled: !!activeProjectId && canAudit,
   });
 
   const downloadMutation = useMutation({
     mutationFn: async (tpl: { id: string; name: string }) => {
       setDownloadingId(tpl.id);
-      const { blob, filename } = await reportsApi.downloadTemplateCsv(tpl.id, tpl.name);
+      const { blob, filename } = await reportsApi.downloadTemplateCsv(activeProjectId, tpl.id, tpl.name);
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
@@ -127,7 +131,7 @@ export const ReportsAudits: React.FC = () => {
             <Printer className="w-4 h-4" />
             <span>Standard Reports</span>
           </button>
-          <button
+          {canAudit && <button
             onClick={() => setActiveTab('audit')}
             className={`py-2.5 px-4 border-b-2 flex items-center space-x-2 transition whitespace-nowrap ${
               activeTab === 'audit'
@@ -137,13 +141,13 @@ export const ReportsAudits: React.FC = () => {
           >
             <History className="w-4 h-4" />
             <span>System Audit Trail</span>
-          </button>
+          </button>}
         </div>
       </div>
 
       {/* Tab Content */}
       <div className="flex-1 overflow-y-auto min-h-0">
-        {activeTab === 'reports' && (
+        {(!canAudit || activeTab === 'reports') && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {isLoadingTemplates && <p className="text-xs text-slate-500">Loading standard reports...</p>}
             {templates.length === 0 && !isLoadingTemplates && (
@@ -189,7 +193,7 @@ export const ReportsAudits: React.FC = () => {
           </div>
         )}
 
-        {activeTab === 'audit' && (
+        {canAudit && activeTab === 'audit' && (
           <div className="bg-qems-bg-white border border-qems-border rounded-lg overflow-hidden shadow-sm">
             <div className="px-4 py-3 border-b border-qems-border-light bg-qems-bg-surface flex justify-between items-center">
               <h3 className="font-semibold text-sm text-qems-text-primary">Immutable Event Ledger</h3>

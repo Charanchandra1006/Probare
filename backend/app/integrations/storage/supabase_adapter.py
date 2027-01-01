@@ -179,3 +179,65 @@ class SupabaseStorageAdapter(StorageAdapter):
                 full_url = f"{full_url}{sep}download="
 
         return full_url
+
+
+class _ReportStorage:
+    """Create-only report access. Never create buckets or reuse the evidence verification cache."""
+
+    def __init__(self, adapter: SupabaseStorageAdapter):
+        self._headers = adapter._headers()
+        self._bucket = adapter.bucket
+        self._base = adapter.supabase_url + "/storage/v1"
+        self.destination = self._base + "/object/" + self._bucket
+
+    async def _verify(self, client, key):
+        if not re.fullmatch(r"reports/(?:[A-Za-z0-9_-]+/){3}[0-9a-f]{64}\.(csv|json)", key):
+            raise RuntimeError("Invalid report key")
+        response = await client.get(self._base + "/bucket/" + self._bucket)
+        if response.status_code != 200:
+            raise RuntimeError("Report bucket unavailable")
+        bucket = response.json()
+        if (not isinstance(bucket, dict) or bucket.get("public") is not False
+                or bucket.get("id") != self._bucket or bucket.get("name") != self._bucket):
+            raise RuntimeError("Unverified report bucket")
+
+    async def upload_file(self, content, object_name, content_type):
+        async with httpx.AsyncClient(headers=self._headers, timeout=30, follow_redirects=False,
+                                     trust_env=False) as client:
+            await self._verify(client, object_name)
+            result = await client.post(self.destination + "/" + object_name,
+                                       headers={"Content-Type": content_type, "x-upsert": "false"},
+                                       content=content.read())
+            if (result.status_code not in (200, 201)
+                    or result.json().get("Key") != self._bucket + "/" + object_name):
+                raise RuntimeError("Report upload failed")
+        return object_name
+
+    async def generate_presigned_url(self, object_name, expiration_seconds):
+        if expiration_seconds != 60:
+            raise RuntimeError("Invalid report lifetime")
+        path = "/object/sign/" + self._bucket + "/" + object_name
+        async with httpx.AsyncClient(headers=self._headers, timeout=10, follow_redirects=False,
+                                     trust_env=False) as client:
+            await self._verify(client, object_name)
+            response = await client.post(self._base + path, json={"expiresIn": expiration_seconds})
+            if response.status_code != 200:
+                raise RuntimeError("Report signing failed")
+            signed = response.json().get("signedURL")
+        # Return only the configured origin and exact requested object, never an arbitrary provider URL.
+        target, _, query = signed.partition("?") if isinstance(signed, str) else ("", "", "")
+        if (target not in (path, "/storage/v1" + path, self._base + path)
+                or not re.fullmatch(r"token=[A-Za-z0-9_.-]+", query)):
+            raise RuntimeError("Unverified signed report")
+        return self._base + path + "?" + query
+
+
+def report_storage():
+    # MinIO's existing upload and bucket checks cannot prove these properties.
+    origin = (settings.SUPABASE_URL or "").strip().rstrip("/")
+    bucket = (settings.SUPABASE_STORAGE_BUCKET or settings.STORAGE_BUCKET or "").strip()
+    if ((settings.STORAGE_PROVIDER or "").strip().lower() not in ("auto", "supabase")
+            or not re.fullmatch(r"https://[a-z0-9-]+\.supabase\.co", origin)
+            or not re.fullmatch(r"[A-Za-z0-9_-]+", bucket)):
+        raise RuntimeError("Report storage unavailable")
+    return _ReportStorage(SupabaseStorageAdapter(supabase_url=origin, bucket=bucket))
