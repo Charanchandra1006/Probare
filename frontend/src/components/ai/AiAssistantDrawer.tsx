@@ -13,7 +13,6 @@ import {
   Zap,
 } from "lucide-react";
 import { useQEMS } from "../../context/QEMSContext";
-import { aiApi } from "../../services/api";
 
 interface AiMessage {
   id: string;
@@ -27,7 +26,7 @@ interface AiMessage {
 }
 
 export const AiAssistantDrawer: React.FC = () => {
-  const { isAiDrawerOpen, setIsAiDrawerOpen, events, addToast, saveRCA } =
+  const { api: { aiApi }, isAiDrawerOpen, setIsAiDrawerOpen, events, addToast, saveRCA } =
     useQEMS();
   const [inputMsg, setInputMsg] = useState("");
   const [loading, setLoading] = useState(false);
@@ -77,7 +76,6 @@ export const AiAssistantDrawer: React.FC = () => {
 
       setMessages((prev) => [...prev, aiMsg]);
     } catch (err) {
-      console.warn("AI copilot fallback:", err);
       // Fallback response
       const fallbackMsg: AiMessage = {
         id: `ai-${Date.now()}`,

@@ -9,7 +9,6 @@ import {
 import { useQEMS } from '../../context/QEMSContext';
 import { SeverityBadge, StatusBadge } from '../common/StatusBadge';
 import { FishboneCategory, RootCauseAnalysis } from '../../types';
-import { aiApi } from '../../services/api';
 import { formatEventId } from '../../services/api/events';
 
 const FISHBONE_CATEGORIES: FishboneCategory[] = [
@@ -32,6 +31,7 @@ const extractWhys = (rca?: RootCauseAnalysis): string[] => {
 
 export const RootCauseHub: React.FC = () => {
   const {
+    api: { aiApi },
     events,
     currentUser,
     saveRCA,

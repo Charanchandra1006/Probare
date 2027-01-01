@@ -77,6 +77,8 @@ class AuthService:
             roles=list(roles),
             permissions=list(dict.fromkeys(permissions)),
             accessible_projects=list(accessible_projects),
+            project_roles=projects,
+            can_create_project=not user.disabled and tenant_roles.count("System Administrator") == 1,
             user_name=user.name,
             user_email=user.email,
         )

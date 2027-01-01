@@ -1,6 +1,6 @@
-import { apiClient } from './client';
+import type { AxiosInstance } from 'axios';
 
-export const reportsApi = {
+export const reportsApi = (apiClient: AxiosInstance) => ({
   getTemplates: async (projectId: string) => {
     const response = await apiClient.get(`/projects/${projectId}/reports/templates`);
     return response.data;
@@ -32,4 +32,4 @@ export const reportsApi = {
     const response = await apiClient.get(`/projects/${projectId}/reports/runs/${runId}`);
     return response.data;
   },
-};
+});

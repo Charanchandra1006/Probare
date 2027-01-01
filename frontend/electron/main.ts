@@ -51,16 +51,7 @@ function createWindow() {
   });
 }
 
-import { saveOfflineSession, getOfflineSession, clearOfflineSession } from './auth.js';
-import {
-  initSchema,
-  getQualityErrors,
-  createQualityError,
-  updateQualityError,
-} from './database.js';
-
 app.whenReady().then(() => {
-  initSchema();
   createWindow();
 
   app.on('activate', () => {
@@ -74,31 +65,14 @@ app.on('window-all-closed', () => {
 
 // --- IPC Handlers ---
 
-ipcMain.handle('qems:db:getErrors', (event, filters) => {
-  return getQualityErrors(filters);
-});
-
-ipcMain.handle('qems:db:createError', (event, errorData, localId, idempotencyKey) => {
-  return createQualityError(errorData, localId, idempotencyKey);
-});
-
-ipcMain.handle('qems:db:updateError', (event, localId, errorData, idempotencyKey) => {
-  return updateQualityError(localId, errorData, idempotencyKey);
-});
-
-ipcMain.handle('qems:auth:saveSession', (event, sessionData) => {
-  saveOfflineSession(sessionData);
-  return true;
-});
-
-ipcMain.handle('qems:auth:getSession', (event) => {
-  return getOfflineSession();
-});
-
-ipcMain.handle('qems:auth:clearSession', (event) => {
-  clearOfflineSession();
-  return true;
-});
+// No authenticated main-process owner exists for the legacy session and JSON
+// outbox. Hold the original files untouched, including on sign-out.
+for (const action of ['db:getErrors', 'db:createError', 'db:updateError',
+                      'auth:saveSession', 'auth:getSession', 'auth:clearSession']) {
+  ipcMain.handle('qems:' + action, () => {
+    throw new Error('Offline data requires verified account and project ownership.');
+  });
+}
 
 ipcMain.handle('qems:files:open', async (event, options) => {
   const result = await dialog.showOpenDialog(mainWindow, {

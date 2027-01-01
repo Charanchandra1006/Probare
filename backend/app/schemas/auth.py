@@ -11,5 +11,7 @@ class AuthContext(BaseModel):
     roles: List[str]
     permissions: List[str]
     accessible_projects: List[str]
+    project_roles: dict[str, str] = {}
+    can_create_project: bool = False
     user_name: Optional[str] = None
     user_email: Optional[str] = None

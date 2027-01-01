@@ -1,4 +1,4 @@
-import { apiClient, ensureActiveProjectId } from './client';
+import type { AxiosInstance } from 'axios';
 
 export interface RagDocumentItem {
   id: string;
@@ -56,43 +56,39 @@ export interface RagAdviceResponse {
   rag_metrics: RagMetrics;
 }
 
-export const ragApi = {
-  listDocuments: async (projectId?: string): Promise<RagDocumentItem[]> => {
-    const pid = projectId || (await ensureActiveProjectId());
-    const response = await apiClient.get(`/projects/${pid}/rag/documents`);
+export const ragApi = (apiClient: AxiosInstance) => ({
+  listDocuments: async (projectId: string): Promise<RagDocumentItem[]> => {
+    const response = await apiClient.get(`/projects/${projectId}/rag/documents`);
     return Array.isArray(response.data) ? response.data : [];
   },
 
   uploadDocument: async (
     file: File,
-    title?: string,
-    sopCode?: string,
-    projectId?: string
+    title: string | undefined,
+    sopCode: string | undefined,
+    projectId: string
   ): Promise<RagDocumentItem> => {
-    const pid = projectId || (await ensureActiveProjectId());
     const formData = new FormData();
     formData.append('file', file);
     if (title?.trim()) formData.append('title', title.trim());
     if (sopCode?.trim()) formData.append('sop_code', sopCode.trim());
-    const response = await apiClient.post(`/projects/${pid}/rag/documents`, formData);
+    const response = await apiClient.post(`/projects/${projectId}/rag/documents`, formData);
     return response.data;
   },
 
-  deleteDocument: async (documentId: string, projectId?: string): Promise<void> => {
-    const pid = projectId || (await ensureActiveProjectId());
-    await apiClient.delete(`/projects/${pid}/rag/documents/${documentId}`);
+  deleteDocument: async (documentId: string, projectId: string): Promise<void> => {
+    await apiClient.delete(`/projects/${projectId}/rag/documents/${documentId}`);
   },
 
   adviseForEvent: async (
     eventId: string,
-    customQuestion?: string,
-    projectId?: string
+    customQuestion: string | undefined,
+    projectId: string
   ): Promise<RagAdviceResponse> => {
-    const pid = projectId || (await ensureActiveProjectId());
-    const response = await apiClient.post(`/projects/${pid}/rag/advise`, {
+    const response = await apiClient.post(`/projects/${projectId}/rag/advise`, {
       event_id: eventId,
       custom_question: customQuestion?.trim() || undefined,
     });
     return response.data;
   },
-};
+});

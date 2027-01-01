@@ -2,73 +2,40 @@ import axios from 'axios';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api/v1';
 
-let activeProjectId = '';
+export type SessionOwner = Readonly<{
+  sessionId: string;
+  userId: string;
+  orgId: string | null;
+  current: () => boolean;
+  token: () => Promise<string | null>;
+}>;
 
-export const setActiveProjectId = (id: string) => {
-  activeProjectId = id;
-};
-
-export const getActiveProjectId = () => {
-  if (!activeProjectId) {
-    console.warn('API called before activeProjectId was set from /auth/me context.');
-  }
-  return activeProjectId;
-};
-
-let pendingProjectPromise: Promise<string> | null = null;
-
-export const ensureActiveProjectId = async (): Promise<string> => {
-  if (activeProjectId) return activeProjectId;
-  if (!pendingProjectPromise) {
-    pendingProjectPromise = apiClient
-      .get('/auth/me')
-      .then((res) => {
-        const pid = res.data?.accessible_projects?.[0] || '';
-        if (pid) activeProjectId = pid;
-        return pid;
-      })
-      .finally(() => {
-        pendingProjectPromise = null;
-      });
-  }
-  const pid = await pendingProjectPromise;
-  if (!pid) {
-    throw new Error('No accessible project found for your account. Please reload or wait for sign-in.');
-  }
-  return pid;
-};
-
-export const apiClient = axios.create({
-  baseURL: API_URL,
-  headers: {
-    'Content-Type': 'application/json',
-  },
-});
-
-// Request interceptor for auth
-apiClient.interceptors.request.use(
-  async (config) => {
-    // Attempt to get token from Clerk first
-    if (window.Clerk?.session) {
-      try {
-        const token = await window.Clerk.session.getToken();
-        if (token) {
-          config.headers['Authorization'] = `Bearer ${token}`;
-        }
-      } catch {
-        throw new Error("Session unavailable. Please sign in again.");
-      }
-    } else {
-      // Fallback for development if Clerk is not yet mounted or not configured
-      const isDev = import.meta.env.MODE === 'development';
-      if (isDev) {
-        const devToken = import.meta.env.VITE_DEV_TOKEN;
-        if (devToken) {
-          config.headers['Authorization'] = `Bearer ${devToken}`;
-        }
-      }
+// A transport belongs to exactly one verification or mounted workspace.
+export function createClient(owner: SessionOwner, signal: AbortSignal, denied: (status: number) => void) {
+  const assertCurrent = () => {
+    if (signal.aborted || !owner.current()) throw new axios.CanceledError('Session changed');
+  };
+  const apiClient = axios.create({ baseURL: API_URL, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+  apiClient.interceptors.request.use(async config => {
+    assertCurrent();
+    config.signal = signal;
+    const send = axios.getAdapter(config.adapter);
+    config.adapter = request => {
+      assertCurrent();
+      return send(request);
+    };
+    let token: string | null;
+    try {
+      token = await owner.token();
+    } catch {
+      token = null;
     }
-    
+    assertCurrent();
+    if (!token) {
+      denied(401);
+      throw new Error('Session unavailable. Please sign in again.');
+    }
+    config.headers.Authorization = 'Bearer ' + token;
     if (config.data instanceof FormData && config.headers) {
       if (typeof (config.headers as any).delete === 'function') {
         (config.headers as any).delete('Content-Type');
@@ -90,32 +57,20 @@ apiClient.interceptors.request.use(
       };
       config.headers['Idempotency-Key'] = getUUID();
     }
-    
-    return config;
-  },
-  (error) => {
-    return Promise.reject(error);
-  }
-);
 
-// Response interceptor for generic error handling
-apiClient.interceptors.response.use(
-  (response) => response,
-  (error) => {
+    return config;
+  });
+
+  apiClient.interceptors.response.use(response => {
+    assertCurrent();
+    return response;
+  }, error => {
+    assertCurrent();
     if (error.response) {
       const status = error.response.status;
-      const detail = error.response.data?.detail || error.message;
-      if (status === 401) {
-        console.error('Unauthorized access.');
-        // Dispatch event so the app can redirect to login
-        if (error.config?.url !== '/auth/me') {
-          window.dispatchEvent(new CustomEvent('probare:unauthorized'));
-        }
-      } else if (status === 403) {
-        console.error('Permission denied:', detail);
-        window.dispatchEvent(new CustomEvent('probare:toast', {
-          detail: { type: 'error', title: 'Permission Denied', description: detail }
-        }));
+      if (status === 401 || status === 403) {
+        denied(status);
+        return Promise.reject(error);
       } else if (status === 409) {
         console.error('CONCURRENT_MODIFICATION: Another user modified this record.');
         window.dispatchEvent(new CustomEvent('probare:toast', {
@@ -153,18 +108,17 @@ apiClient.interceptors.response.use(
           }
         }));
       } else if (status === 503 || status === 502) {
-        console.error('Backend service unavailable:', detail);
         window.dispatchEvent(new CustomEvent('probare:toast', {
           detail: { type: 'error', title: 'Service Unavailable', description: 'The backend service is temporarily unavailable. Please try again.' }
         }));
       }
     } else if (error.request) {
       // Network error - no response received
-      console.error('Network error:', error.message);
       window.dispatchEvent(new CustomEvent('probare:toast', {
         detail: { type: 'error', title: 'Network Error', description: 'Unable to reach the server. Check your connection.' }
       }));
     }
     return Promise.reject(error);
-  }
-);
+  });
+  return apiClient;
+}

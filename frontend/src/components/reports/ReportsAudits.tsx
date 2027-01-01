@@ -7,7 +7,6 @@ import {
 } from 'lucide-react';
 import { useQEMS } from '../../context/QEMSContext';
 import { useQuery, useMutation } from '@tanstack/react-query';
-import { reportsApi, auditApi } from '../../services/api';
 
 const ENTITY_TYPE_LABELS: Record<string, string> = {
   QualityEvent: 'Quality Event',
@@ -39,28 +38,30 @@ const formatAuditAction = (action: string): string =>
     .replace(/\b\w/g, (c) => c.toUpperCase());
 
 export const ReportsAudits: React.FC = () => {
-  const { addToast, activeProjectId, sessionData, projectUsers, setSelectedEventId, setActiveSection } = useQEMS();
+  const { scopeKey, api: { auditApi, reportsApi }, current, addToast, activeProjectId, sessionData, projectUsers, setSelectedEventId, setActiveSection } = useQEMS();
   const role = projectUsers.find(u => u.id === sessionData?.qems_user_id)?.project_role;
   const canAudit = ['QA Manager', 'QA Auditor', 'Quality Governance', 'System Administrator'].includes(role);
   const [activeTab, setActiveTab] = useState<'reports' | 'audit'>('reports');
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
   const { data: templates = [], isLoading: isLoadingTemplates } = useQuery({
-    queryKey: ['reportTemplates', activeProjectId],
+    queryKey: [...scopeKey, 'reportTemplates', activeProjectId],
     queryFn: () => reportsApi.getTemplates(activeProjectId),
     enabled: !!activeProjectId,
   });
 
   const { data: auditTrail = [], isLoading: isLoadingAudit } = useQuery({
-    queryKey: ['auditTrail', activeProjectId],
+    queryKey: [...scopeKey, 'auditTrail', activeProjectId],
     queryFn: () => auditApi.getTrail(activeProjectId, { limit: 50 }),
     enabled: !!activeProjectId && canAudit,
   });
 
   const downloadMutation = useMutation({
+    mutationKey: [...scopeKey, 'downloadMutation'],
     mutationFn: async (tpl: { id: string; name: string }) => {
       setDownloadingId(tpl.id);
       const { blob, filename } = await reportsApi.downloadTemplateCsv(activeProjectId, tpl.id, tpl.name);
+      if (!current()) throw new Error('Workspace changed');
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;

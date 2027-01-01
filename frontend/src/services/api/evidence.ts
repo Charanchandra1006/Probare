@@ -1,9 +1,8 @@
-import { apiClient, ensureActiveProjectId } from './client';
+import type { AxiosInstance } from 'axios';
 
 
-export const evidenceApi = {
+export const evidenceApi = (apiClient: AxiosInstance, projectId: string) => ({
   upload: async (eventId: string, file: File, title?: string, description?: string) => {
-    const projectId = await ensureActiveProjectId();
     const formData = new FormData();
     formData.append('file', file);
     formData.append('title', title || file.name);
@@ -16,17 +15,15 @@ export const evidenceApi = {
   },
   
   getEvidenceList: async (eventId: string) => {
-    const projectId = await ensureActiveProjectId();
     const response = await apiClient.get(`/projects/${projectId}/quality-events/${eventId}/evidence`);
     return response.data;
   },
 
   getDownloadUrl: async (eventId: string, evidenceId: string, inline = false): Promise<string> => {
-    const projectId = await ensureActiveProjectId();
     const response = await apiClient.get(
       `/projects/${projectId}/quality-events/${eventId}/evidence/${evidenceId}/download`,
       { params: inline ? { inline: true } : undefined }
     );
     return response.data.download_url;
   },
-};
+});

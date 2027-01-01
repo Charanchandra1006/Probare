@@ -1,4 +1,4 @@
-import { SignOutButton } from '@clerk/clerk-react';
+import { PrivateSession, Workspace } from './PrivateSession';
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -7,11 +7,6 @@ import {
   CorrectiveAction, EffectivenessReview, DisputeCategory, AppTheme,
   AppDensity, SavedViewType, RolePermissions
 } from '../types';
-import { authApi, eventsApi, evidenceApi, rebuttalsApi, rcaApi, capaApi, effectivenessApi, notificationsApi, calibrationsApi, communicationsApi } from '../services/api';
-import { projectsApi } from '../services/api/projects';
-import { auditApi } from '../services/api/audit';
-import { bulkApi } from '../services/api/bulk';
-import { setActiveProjectId } from '../services/api/client';
 import { useRoleNavigation } from '../hooks/useRoleNavigation';
 
 export type NavSection = 'COMMAND CENTER' | 'MY WORK' | 'QUALITY EVENTS' | 'NEW ERROR' | 'DISPUTE CENTER' | 'EVIDENCE' | 'ROOT CAUSE' | 'CORRECTIVE ACTIONS' | 'CAPA' | 'CALIBRATION' | 'SOP ADVISOR' | 'QUALITY INTELLIGENCE' | 'REPORTS' | 'ADMINISTRATION';
@@ -23,7 +18,7 @@ export interface ToastMessage {
 // The backend is the source of truth for all role permissions.
 // Role-based visibility is driven by sessionData.permissions.
 
-interface QEMSContextType {
+interface QEMSContextType extends Workspace {
   currentRole: UserRole;
   setCurrentRole: (role: UserRole) => void;
   currentUser: { name: string; email: string; team: string; avatar: string };
@@ -85,115 +80,72 @@ const validateStateTransition = (event: QualityEvent, targetStatus: QualityStatu
 };
 
 export const QEMSProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const queryClient = useQueryClient();
+  return <PrivateSession>{workspace =>
+    <ProjectProvider {...workspace}>{children}</ProjectProvider>}
+  </PrivateSession>;
+};
 
-  const { data: sessionData, error: sessionError, refetch: retrySession } = useQuery({
-    queryKey: ['auth', 'me'],
-    queryFn: authApi.getMe,
-    retry: false
-  });
+function ProjectProvider({ children, ...workspace }: React.PropsWithChildren<Workspace>) {
+  const { api, scopeKey, activeProjectId, sessionData, setSelectedProjectId, current } = workspace;
+  const { eventsApi, rebuttalsApi, rcaApi, capaApi, effectivenessApi, notificationsApi,
+    calibrationsApi, communicationsApi, projectsApi, auditApi, bulkApi } = api;
+  const queryClient = useQueryClient();
+  const currentRole = sessionData.project_roles[activeProjectId];
+  const handleSetCurrentRole = (role: UserRole) => {
+    if (role !== currentRole) addToast({ type: 'warning', title: 'Role not assigned to this project' });
+  };
 
   useEffect(() => {
-    // Listen for API-level toast events dispatched from the apiClient interceptor
     const handleApiToast = (e: Event) => {
-      const { type, title, description } = (e as CustomEvent).detail;
-      addToast({ type, title, description });
-    };
-    const handleUnauthorized = () => {
-      // Force re-auth by clearing session - Clerk will redirect to sign-in
-      window.location.href = '/login';
+      if (current()) addToast((e as CustomEvent).detail);
     };
     window.addEventListener('probare:toast', handleApiToast);
-    window.addEventListener('probare:unauthorized', handleUnauthorized);
-    return () => {
-      window.removeEventListener('probare:toast', handleApiToast);
-      window.removeEventListener('probare:unauthorized', handleUnauthorized);
-    };
-  }, []);
-
-  const [currentRole, setCurrentRole] = useState<UserRole>('Frontline Employee');
-
-  const assignedRoles: UserRole[] = React.useMemo(() => {
-    const raw = (sessionData?.roles || []).filter((r): r is UserRole =>
-      (ALLOWED_USER_ROLES as readonly string[]).includes(r)
-    );
-    return Array.from(new Set(raw));
-  }, [sessionData?.roles]);
-
-  useEffect(() => {
-    if (assignedRoles.length > 0 && !assignedRoles.includes(currentRole)) {
-      setCurrentRole(assignedRoles[0]);
-    }
-  }, [assignedRoles, currentRole]);
-
-  const handleSetCurrentRole = (role: UserRole) => {
-    if (assignedRoles.length === 0 || !assignedRoles.includes(role)) {
-      addToast({
-        type: 'warning',
-        title: 'Role Switch Not Permitted',
-        description: `The "${role}" role is not assigned to your account.`,
-      });
-      return;
-    }
-    setCurrentRole(role);
-  };
-
-  const getRoleFilters = (_role: UserRole) => {
-    // All filtering is handled client-side for performance.
-    // Backend returns all events the user has access to via project membership.
-    return {};
-  };
-
-  // Real taxonomy and users based on active project
-  const [selectedProjectId, setSelectedProjectId] = useState<string>('');
-  const accessibleProjects = sessionData?.accessible_projects || [];
-  const activeProjectId =
-    (selectedProjectId && accessibleProjects.includes(selectedProjectId) ? selectedProjectId : '') ||
-    accessibleProjects[0] ||
-    '';
-  
-  // Synchronize the API client's active project ID whenever it changes
-  useEffect(() => {
-    if (activeProjectId) {
-      setActiveProjectId(activeProjectId);
-    }
-  }, [activeProjectId]);
+    return () => window.removeEventListener('probare:toast', handleApiToast);
+  }, [current]);
 
   // Data fetching
-  const { data: events = [] } = useQuery({ 
-    queryKey: ['events', currentRole, activeProjectId], 
-    queryFn: () => eventsApi.getEvents(getRoleFilters(currentRole)),
+  const { data: events = [] } = useQuery({
+    queryKey: [...scopeKey, 'events', currentRole, activeProjectId],
+    queryFn: () => eventsApi.getEvents(),
     enabled: !!activeProjectId,
-    refetchInterval: 60000 
+    refetchInterval: 60000
   });
   const { data: notifications = [] } = useQuery({
-    queryKey: ['notifications', sessionData?.qems_user_id],
+    queryKey: [...scopeKey, 'notifications', sessionData?.qems_user_id],
     queryFn: notificationsApi.getNotifications,
     enabled: !!sessionData?.qems_user_id,
     refetchInterval: 15000,
   });
-  
+
   const { data: taxonomy } = useQuery({
-    queryKey: ['taxonomy', activeProjectId],
+    queryKey: [...scopeKey, 'taxonomy', activeProjectId],
     queryFn: () => projectsApi.getTaxonomy(activeProjectId),
     enabled: !!activeProjectId
   });
-  
-  const { data: projectUsers = [] } = useQuery({
-    queryKey: ['projectUsers', activeProjectId],
-    queryFn: () => projectsApi.getUsers(activeProjectId),
+
+  const { data: roster } = useQuery({
+    queryKey: [...scopeKey, 'projectUsers', activeProjectId],
+    queryFn: async () => {
+      const rows = await projectsApi.getUsers(activeProjectId);
+      const self = rows.filter(u => u.id === sessionData.qems_user_id);
+      if (self.length !== 1 || self[0].project_role !== currentRole) {
+        workspace.revokeAccess();
+        throw new Error('Project access changed');
+      }
+      return rows;
+    },
     enabled: !!activeProjectId
   });
 
-  const reviewer = projectUsers.some(u => u.id === sessionData?.qems_user_id &&
-    ['QA Auditor', 'QA Manager', 'Quality Governance', 'System Administrator'].includes(u.project_role));
+  const projectUsers = roster ?? [];
+  const reviewer = !!roster && currentRole !== 'Frontline Employee';
   const { data: calibrationRows = [] } = useQuery({
-    queryKey: ['calibrations', activeProjectId],
+    queryKey: [...scopeKey, 'calibrations', activeProjectId],
     queryFn: () => calibrationsApi.getCalibrations(activeProjectId),
     enabled: !!activeProjectId && reviewer,
   });
   const { data: auditTrailRaw = [] } = useQuery({
-    queryKey: ['auditTrail', activeProjectId],
+    queryKey: [...scopeKey, 'auditTrail', activeProjectId],
     queryFn: () => auditApi.getTrail(activeProjectId, { limit: 50 }),
     enabled: !!activeProjectId && reviewer
   });
@@ -228,8 +180,11 @@ export const QEMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }));
   }, [taxonomy]);
 
-  const [activeSection, setActiveSection] = useState<NavSection>('COMMAND CENTER');
-  const allowedRoleNavItems = useRoleNavigation(currentRole);
+  const allowedRoleNavItems = useRoleNavigation(currentRole, sessionData.can_create_project);
+  const [activeSection, navigate] = useState<NavSection>(allowedRoleNavItems[0].id);
+  const setActiveSection = (section: NavSection) => {
+    if (current() && allowedRoleNavItems.some(item => item.id === section)) navigate(section);
+  };
 
   useEffect(() => {
     const allowedIds = allowedRoleNavItems.map((item) => item.id);
@@ -238,7 +193,7 @@ export const QEMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [currentRole, activeSection, allowedRoleNavItems]);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
-  
+
   // Modals & UI state
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isAiDrawerOpen, setIsAiDrawerOpen] = useState(false);
@@ -266,10 +221,11 @@ export const QEMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const addToast = (toast: Omit<ToastMessage, 'id'>) => {
+    if (!current()) return;
     const id = `toast-${Date.now()}`;
     const normalized: ToastMessage = { id, type: toast.type || 'info', title: toast.title || 'Notification', description: toast.description || toast.message || '' };
     setToasts(prev => [...prev.slice(-4), normalized]);
-    if (window.qems?.notifications) window.qems.notifications.show(normalized.title, normalized.description || '');
+    if (window.qems?.notifications) window.qems.notifications.show('Probare', 'Check your workspace for updates.');
     setTimeout(() => removeToast(id), 4500);
   };
   const removeToast = (id: string) => setToasts(prev => prev.filter(t => t.id !== id));
@@ -284,15 +240,17 @@ export const QEMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const invalidateWorkflowQueries = () => {
-    queryClient.invalidateQueries({ queryKey: ['events'] });
-    queryClient.invalidateQueries({ queryKey: ['notifications'] });
-    queryClient.invalidateQueries({ queryKey: ['auditTrail'] });
+    queryClient.invalidateQueries({ queryKey: [...scopeKey, 'events'] });
+    queryClient.invalidateQueries({ queryKey: [...scopeKey, 'notifications'] });
+    queryClient.invalidateQueries({ queryKey: [...scopeKey, 'auditTrail'] });
   };
 
   const createEventMutation = useMutation({
+    mutationKey: [...scopeKey, 'createEventMutation'],
     mutationFn: eventsApi.createEvent,
     onSuccess: (newEv: QualityEvent) => {
-      queryClient.setQueriesData<QualityEvent[]>({ queryKey: ['events'] }, (old) => {
+      if (!current()) return;
+      queryClient.setQueriesData<QualityEvent[]>({ queryKey: [...scopeKey, 'events'] }, (old) => {
         if (!Array.isArray(old)) return [newEv];
         return [newEv, ...old.filter((e) => e.id !== newEv.id)];
       });
@@ -302,48 +260,56 @@ export const QEMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   });
 
   const updateEventMutation = useMutation({
+    mutationKey: [...scopeKey, 'updateEventMutation'],
     mutationFn: ({ id, data }: { id: string, data: Partial<QualityEvent> }) => eventsApi.updateEvent(id, data),
     onSuccess: invalidateWorkflowQueries,
     onError: (err: any) => addToast({ type: 'error', title: 'Operation Failed', description: extractErrMsg(err) }),
   });
 
   const statusMutation = useMutation({
+    mutationKey: [...scopeKey, 'statusMutation'],
     mutationFn: ({ id, status, version }: { id: string, status: QualityStatus, version: number }) => eventsApi.updateStatus(id, status, version),
     onSuccess: invalidateWorkflowQueries,
     onError: (err: any) => addToast({ type: 'error', title: 'Operation Failed', description: extractErrMsg(err) }),
   });
 
   const rebuttalMutation = useMutation({
+    mutationKey: [...scopeKey, 'rebuttalMutation'],
     mutationFn: ({ id, data }: { id: string, data: any }) => rebuttalsApi.submitRebuttal(id, data),
     onSuccess: invalidateWorkflowQueries,
     onError: (err: any) => addToast({ type: 'error', title: 'Operation Failed', description: extractErrMsg(err) }),
   });
 
   const resolveRebuttalMutation = useMutation({
+    mutationKey: [...scopeKey, 'resolveRebuttalMutation'],
     mutationFn: ({ id, data }: { id: string, data: any }) => rebuttalsApi.resolveRebuttal(id, data),
     onSuccess: invalidateWorkflowQueries,
     onError: (err: any) => addToast({ type: 'error', title: 'Operation Failed', description: extractErrMsg(err) }),
   });
 
   const rcaMutation = useMutation({
+    mutationKey: [...scopeKey, 'rcaMutation'],
     mutationFn: ({ id, rca }: { id: string, rca: RootCauseAnalysis }) => rcaApi.saveRCA(id, rca),
     onSuccess: invalidateWorkflowQueries,
     onError: (err: any) => addToast({ type: 'error', title: 'Operation Failed', description: extractErrMsg(err) }),
   });
 
   const capaCreateMutation = useMutation({
+    mutationKey: [...scopeKey, 'capaCreateMutation'],
     mutationFn: ({ id, capa }: { id: string, capa: any }) => capaApi.addCorrectiveAction(id, capa),
     onSuccess: invalidateWorkflowQueries,
     onError: (err: any) => addToast({ type: 'error', title: 'Operation Failed', description: extractErrMsg(err) }),
   });
 
   const capaUpdateMutation = useMutation({
+    mutationKey: [...scopeKey, 'capaUpdateMutation'],
     mutationFn: ({ actionId, status, notes }: { actionId: string, status: string, notes?: string }) => capaApi.updateCorrectiveActionStatus(actionId, status, notes),
     onSuccess: invalidateWorkflowQueries,
     onError: (err: any) => addToast({ type: 'error', title: 'Operation Failed', description: extractErrMsg(err) }),
   });
 
   const effReviewMutation = useMutation({
+    mutationKey: [...scopeKey, 'effReviewMutation'],
     mutationFn: ({ id, review }: { id: string, review: any }) => effectivenessApi.submitEffectivenessReview(id, review),
     onSuccess: invalidateWorkflowQueries,
     onError: (err: any) => addToast({ type: 'error', title: 'Operation Failed', description: extractErrMsg(err) }),
@@ -398,26 +364,26 @@ export const QEMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const addDiscussionMessage = async (errorId: string, message: string) => {
     await communicationsApi.postMessage(errorId, message);
-    queryClient.invalidateQueries({ queryKey: ['communications', errorId] });
-    queryClient.invalidateQueries({ queryKey: ['events'] });
+    queryClient.invalidateQueries({ queryKey: [...scopeKey, 'communications', errorId] });
+    queryClient.invalidateQueries({ queryKey: [...scopeKey, 'events'] });
     addToast({ type: 'success', title: 'Message Posted' });
   };
 
   const markNotificationRead = async (id: string) => {
     await notificationsApi.markRead(id);
-    queryClient.invalidateQueries({ queryKey: ['notifications'] });
+    queryClient.invalidateQueries({ queryKey: [...scopeKey, 'notifications'] });
   };
 
   const markAllNotificationsRead = async () => {
     await notificationsApi.markAllRead();
-    queryClient.invalidateQueries({ queryKey: ['notifications'] });
+    queryClient.invalidateQueries({ queryKey: [...scopeKey, 'notifications'] });
   };
 
   const bulkAssign = async (errorIds: string[], newOwner: string) => {
     try {
       await bulkApi.submitAssignJob(errorIds, newOwner);
       addToast({ type: 'success', title: 'Bulk Assignment Complete', description: 'Background job queued successfully.' });
-      queryClient.invalidateQueries({ queryKey: ['events'] });
+      queryClient.invalidateQueries({ queryKey: [...scopeKey, 'events'] });
     } catch (err: any) {
       addToast({ type: 'error', title: 'Bulk Assignment Failed', description: err?.response?.data?.detail || err.message });
     }
@@ -427,7 +393,7 @@ export const QEMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       await bulkApi.submitStatusUpdateJob(errorIds, newStatus);
       addToast({ type: 'success', title: 'Bulk Status Update Complete', description: 'Background job queued successfully.' });
-      queryClient.invalidateQueries({ queryKey: ['events'] });
+      queryClient.invalidateQueries({ queryKey: [...scopeKey, 'events'] });
     } catch (err: any) {
       addToast({ type: 'error', title: 'Bulk Status Failed', description: err?.response?.data?.detail || err.message });
     }
@@ -442,24 +408,9 @@ export const QEMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     avatar: (sessionData?.user_name || 'SU').substring(0, 2).toUpperCase()
   };
 
-  if (sessionError) {
-    const status = (sessionError as { response?: { status?: number } }).response?.status;
-    return (
-      <main className="mx-auto mt-24 max-w-md space-y-4 p-6 text-center">
-        <h1 className="text-xl font-bold">Unable to open Probare</h1>
-        <p role="alert">{status === 403
-          ? 'Ask your administrator to verify your account and approve access.'
-          : status === 401 ? 'Please sign out and sign in again.'
-          : 'Sign-in is unavailable. Retry shortly or contact your administrator.'}</p>
-        <button className="mr-4 underline" onClick={() => void retrySession()}>Retry</button>
-        <SignOutButton redirectUrl="/login"><button className="underline">Sign out</button></SignOutButton>
-      </main>
-    );
-  }
-  if (!sessionData) return <p role="status">Checking account access…</p>;
-
   return (
     <QEMSContext.Provider value={{
+      ...workspace,
       currentRole, setCurrentRole: handleSetCurrentRole, currentUser, sessionData, taxonomy, projectUsers, hasPermission,
       theme, setTheme, toggleTheme,
       activeSavedView, setActiveSavedView, paretoDrillDownCategory, setParetoDrillDownCategory,

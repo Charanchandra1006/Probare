@@ -1,4 +1,4 @@
-import { apiClient, ensureActiveProjectId } from './client';
+import type { AxiosInstance } from 'axios';
 import { QualityEvent, QualityStatus } from '../../types';
 
 export interface NLInterpretedFilters {
@@ -87,9 +87,8 @@ function mapEventFromApi(e: any): QualityEvent {
   };
 }
 
-export const eventsApi = {
+export const eventsApi = (apiClient: AxiosInstance, projectId: string) => ({
   getEvents: async (params?: Record<string, any>): Promise<QualityEvent[]> => {
-    const projectId = await ensureActiveProjectId();
     const response = await apiClient.get(`/projects/${projectId}/quality-events`, {
       params: { limit: 100, ...params }
     });
@@ -98,13 +97,11 @@ export const eventsApi = {
   },
   
   getEvent: async (id: string): Promise<QualityEvent> => {
-    const projectId = await ensureActiveProjectId();
     const response = await apiClient.get(`/projects/${projectId}/quality-events/${id}`);
     return mapEventFromApi(response.data);
   },
   
   createEvent: async (data: any): Promise<QualityEvent> => {
-    const projectId = await ensureActiveProjectId();
     const payload = {
       title: data.title,
       description: data.description,
@@ -129,7 +126,6 @@ export const eventsApi = {
   },
   
   updateEvent: async (id: string, data: Partial<QualityEvent>): Promise<QualityEvent> => {
-    const projectId = await ensureActiveProjectId();
     const payload: Record<string, any> = {};
     if (data.version !== undefined) payload.expected_version = data.version;
     if (data.title !== undefined) payload.title = data.title;
@@ -152,7 +148,6 @@ export const eventsApi = {
   },
   
   updateStatus: async (id: string, status: QualityStatus, expected_version: number = 1): Promise<QualityEvent> => {
-    const projectId = await ensureActiveProjectId();
     const response = await apiClient.post(`/projects/${projectId}/quality-events/${id}/transitions`, {
       target_state: status,
       expected_version: expected_version,
@@ -162,7 +157,6 @@ export const eventsApi = {
   },
 
   nlSearch: async (query: string, limit: number = 50): Promise<NLSearchResult> => {
-    const projectId = await ensureActiveProjectId();
     const response = await apiClient.post(`/projects/${projectId}/quality-events/nl-search`, {
       query,
       limit,
@@ -182,4 +176,4 @@ export const eventsApi = {
       items,
     };
   },
-};
+});

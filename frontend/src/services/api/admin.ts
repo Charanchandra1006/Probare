@@ -1,4 +1,4 @@
-import { apiClient } from './client';
+import type { AxiosInstance } from 'axios';
 
 export interface AdminUser {
   id: string;
@@ -6,7 +6,7 @@ export interface AdminUser {
   email: string;
 }
 
-export const adminApi = {
+export const adminApi = (apiClient: AxiosInstance) => ({
   listUsers: async (): Promise<AdminUser[]> => {
     const { data } = await apiClient.get('/admin/users');
     return data;
@@ -20,4 +20,4 @@ export const adminApi = {
     });
     return data;
   }
-};
+});

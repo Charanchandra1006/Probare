@@ -20,11 +20,11 @@ import { useQEMS } from "../../context/QEMSContext";
 import { useRoleNavigation, NavItemDef } from "../../hooks/useRoleNavigation";
 
 export const Sidebar: React.FC = () => {
-  const { activeSection, setActiveSection, currentRole, events, calibrations } =
+  const { sessionData, activeSection, setActiveSection, currentRole, events, calibrations } =
     useQEMS();
   const [collapsed, setCollapsed] = useState(false);
 
-  const roleNavItems = useRoleNavigation(currentRole);
+  const roleNavItems = useRoleNavigation(currentRole, sessionData.can_create_project);
 
   // Compute live badges
   const myWorkCount = events.filter(

@@ -9,12 +9,13 @@ import {
   Calendar,
 } from 'lucide-react';
 import { useQEMS } from '../../context/QEMSContext';
-import { calibrationsApi, formatCalibrationId } from '../../services/api';
+import { formatCalibrationId } from '../../services/api';
 import { formatEventId } from '../../services/api/events';
 import { useQueryClient } from '@tanstack/react-query';
 
 export const CalibrationCenter: React.FC = () => {
   const {
+    scopeKey, api: { calibrationsApi },
     calibrations,
     events,
     taxonomy,
@@ -112,7 +113,7 @@ export const CalibrationCenter: React.FC = () => {
         scheduledDate: formDate || new Date().toISOString().slice(0, 10),
         participantIds: selectedParticipantIds,
       });
-      await queryClient.invalidateQueries({ queryKey: ['calibrations', activeProjectId] });
+      await queryClient.invalidateQueries({ queryKey: [...scopeKey, 'calibrations', activeProjectId] });
       setSelectedSessionId(created.id);
       setIsScheduleOpen(false);
       addToast({
@@ -152,7 +153,7 @@ export const CalibrationCenter: React.FC = () => {
         score: numericScore,
         notes: notesInput.trim() || undefined,
       });
-      await queryClient.invalidateQueries({ queryKey: ['calibrations', activeProjectId] });
+      await queryClient.invalidateQueries({ queryKey: [...scopeKey, 'calibrations', activeProjectId] });
       addToast({
         type: 'success',
         title: 'Blind Score Recorded',
@@ -173,7 +174,7 @@ export const CalibrationCenter: React.FC = () => {
     if (!selectedSession?.canFacilitate || !selectedSession.readyToReveal) return;
     try {
       await calibrationsApi.reveal(activeProjectId, selectedSession.id);
-      await queryClient.invalidateQueries({ queryKey: ['calibrations', activeProjectId] });
+      await queryClient.invalidateQueries({ queryKey: [...scopeKey, 'calibrations', activeProjectId] });
     } catch {
       addToast({ type: 'error', title: 'Reveal unavailable', description: 'Refresh the session and verify the roster.' });
     }
@@ -184,7 +185,7 @@ export const CalibrationCenter: React.FC = () => {
     setIsSavingConsensus(true);
     try {
       await calibrationsApi.saveConsensus(activeProjectId, selectedSession.id, consensusInput.trim());
-      await queryClient.invalidateQueries({ queryKey: ['calibrations', activeProjectId] });
+      await queryClient.invalidateQueries({ queryKey: [...scopeKey, 'calibrations', activeProjectId] });
       addToast({
         type: 'success',
         title: 'Consensus Saved',
@@ -205,7 +206,7 @@ export const CalibrationCenter: React.FC = () => {
     if (!window.confirm(`Delete calibration session ${label}?`)) return;
     try {
       await calibrationsApi.deleteSession(activeProjectId, sessionId);
-      await queryClient.invalidateQueries({ queryKey: ['calibrations', activeProjectId] });
+      await queryClient.invalidateQueries({ queryKey: [...scopeKey, 'calibrations', activeProjectId] });
       if (selectedSessionId === sessionId) setSelectedSessionId('');
       addToast({ type: 'success', title: 'Session Deleted', description: `${label} removed.` });
     } catch (err: any) {
@@ -286,7 +287,7 @@ export const CalibrationCenter: React.FC = () => {
             </strong>
           </div>
           <button className="text-xs underline" onClick={() =>
-            queryClient.invalidateQueries({ queryKey: ['calibrations', activeProjectId] })}>
+            queryClient.invalidateQueries({ queryKey: [...scopeKey, 'calibrations', activeProjectId] })}>
             Refresh results
           </button>
           {canManageCalibration && <button

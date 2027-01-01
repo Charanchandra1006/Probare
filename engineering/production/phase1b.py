@@ -148,6 +148,16 @@ def configure_graph(base):
     lab.verify = verify
 
 
+def configure_client():
+    configure_graph(False)
+    harness.BASE = "f4494ffe791bd15b428d9f191ac00e2cbd633b2d"
+    harness.require(harness.git("rev-parse", "--verify", harness.BASE + "^{commit}").decode().strip() == harness.BASE,
+                    "verified Phase 1B.4 checkpoint required")
+    harness.TEST = "backend/tests/api/test_client_scope.py"
+    harness.SELECT["regression"] += " or test_client_scope"
+    harness.SELECT["client"] = "test_client_scope"
+
+
 def migration():
     try:
         with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
@@ -165,7 +175,7 @@ def snapshot(work, base, selection):
     (work / matrix).parent.mkdir(parents=True, exist_ok=True)
     (work / matrix).write_bytes((harness.ROOT / matrix).read_bytes())
     if base:
-        if harness.TEST.endswith(("test_identity.py", "test_derived_data.py", "test_graph_inbox.py")):
+        if harness.TEST.endswith(("test_identity.py", "test_derived_data.py", "test_graph_inbox.py", "test_client_scope.py")):
             harness.require(selection == "suite", "use --base only for the pinned suite")
             (work / matrix).write_bytes(harness.git("show", harness.BASE + ":" + matrix.as_posix()))
         return original(work, base, selection)
@@ -194,6 +204,8 @@ def snapshot(work, base, selection):
 def main():
     if "--identity" in sys.argv:
         configure_identity("--base" in sys.argv)
+    if "--client" in sys.argv:
+        configure_client()
     if "--graph" in sys.argv:
         configure_graph("--base" in sys.argv)
     if "--derived" in sys.argv:
@@ -205,10 +217,11 @@ def main():
     mode.add_argument("--identity", action="store_true")
     mode.add_argument("--derived", action="store_true")
     mode.add_argument("--graph", action="store_true")
+    mode.add_argument("--client", action="store_true")
     args = parser.parse_args()
     lab = harness.lab
     venv = ".venv/phase1b-identity" if args.identity else ".venv/phase1b"
-    if args.graph:
+    if args.graph or args.client:
         venv = ".venv/phase1b-graph"
     if args.derived:
         venv = ".venv/phase1b-derived"
@@ -227,9 +240,9 @@ def main():
                 script, payload = lab.__file__, [private, job, db, 0, 0]
             start = time.perf_counter()
             worker = [script, "--worker"]
-            if args.identity or args.derived or args.graph:
+            if args.identity or args.derived or args.graph or args.client:
                 worker = [__file__, "--worker" if job == "suite" else "--migration",
-                          "--graph" if args.graph else "--derived" if args.derived else "--identity"]
+                          "--client" if args.client else "--graph" if args.graph else "--derived" if args.derived else "--identity"]
                 if args.base:
                     worker.append("--base")
             result = subprocess.run([sys.executable, "-I", *worker],
@@ -243,6 +256,8 @@ if __name__ == "__main__":
     if sys.argv[1:2] in (["--worker"], ["--migration"]):
         if "--identity" in sys.argv:
             configure_identity("--base" in sys.argv)
+        if "--client" in sys.argv:
+            configure_client()
         if "--graph" in sys.argv:
             configure_graph("--base" in sys.argv)
         if "--derived" in sys.argv:

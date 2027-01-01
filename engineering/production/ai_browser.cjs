@@ -28,9 +28,12 @@ async function main() {
         createRoot(node).render(React.createElement(QueryClientProvider, {client:new QueryClient()},
           React.createElement(Administration)));
       }
-      export { authApi } from "./src/services/api/auth";
-      export { aiApi } from "./src/services/api/ai";
-      export { apiClient, setActiveProjectId } from "./src/services/api/client";
+      import { authApi as auth, createClient } from "./src/services/api";
+      export { workspaceApi } from "./src/services/api/workspace";
+      export const apiClient = createClient({current:()=>true, token:async()=>"synthetic"},
+        new AbortController().signal, ()=>{});
+      export const authApi = auth(apiClient);
+
     `, resolveDir: process.cwd() },
     globalName: "client", bundle: true, write: false, minify: true,
     plugins: [{
@@ -42,7 +45,7 @@ async function main() {
         }));
         build.onResolve({ filter: /QEMSContext$/ }, () => ({ path: "session", namespace: "test" }));
         build.onLoad({ filter: /.*/, namespace: "test" }, () => ({
-          contents: "export const useQEMS = () => window.fixture || ({addToast: () => {}})"
+          contents: "export const useQEMS = () => ({...window.base, ...window.fixture})"
         }));
       }
     }],
@@ -52,20 +55,22 @@ async function main() {
   fs.writeFileSync(page, `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'"><body>pending<script>
     ${bundle.outputFiles[0].text}
     (async () => {
+      document.body.dataset.step="0";
       window.calls = [];
       client.apiClient.defaults.adapter = async config => {
         calls.push(config.params.project_id);
         return {data:{}, status:200, headers:{}, config};
       };
-      for (const fn of Object.values(client.aiApi)) {
-        client.setActiveProjectId("project-A");
-        await fn({});
-        client.setActiveProjectId("");
-        try { await fn({}); return; } catch (err) { if (!err.message.includes("Select a project")) return; }
-        client.setActiveProjectId("project-B");
-        await fn({});
+      const bind = id => client.workspaceApi(client.apiClient, id);
+      for (const method of Object.keys(bind("project-A").aiApi)) {
+        await bind("project-A").aiApi[method]({});
+        try { bind(""); return; } catch (err) { if (!err.message.includes("Select a project")) return; }
+        await bind("project-B").aiApi[method]({});
       }
+      window.base = {api:bind("A"),scopeKey:["test"],current:()=>true,addToast:()=>{},refreshAccess:()=>{},
+        sessionData:{project_roles:{A:"System Administrator",B:"System Administrator"},can_create_project:true}};
       if (calls.join() !== Array(4).fill("project-A,project-B").join()) return;
+      document.body.dataset.step="1";
       const authCalls = [];
       window.Clerk = {session:{getToken:async () => "synthetic"}};
       client.apiClient.defaults.adapter = async config => {
@@ -77,6 +82,7 @@ async function main() {
       try { await client.authApi.getMe(); return; } catch (err) { if (err.response?.status !== 403) return; }
       if ((await client.authApi.getMe()).qems_user_id !== "approved" ||
           authCalls.join() !== "/auth/me,/auth/me") return;
+      document.body.dataset.step="2";
       const posted = [];
       const unexpected = [];
       client.apiClient.defaults.adapter = async config => {
@@ -106,9 +112,10 @@ async function main() {
         }
         throw Error("timed out");
       };
-      await waitFor(() => button("User Management & RBAC"));
+      await waitFor(() => button("User Management & RBAC")?.disabled === false);
       button("User Management & RBAC").click();
       await waitFor(() => root.querySelector('option[value="member"]'));
+      document.body.dataset.step="3";
       const [project,user,role] = root.querySelectorAll("select");
       if (user.querySelector('option[value="creator"]') || role.querySelector('option[value="System Administrator"]')) return;
       change(user,"member");
@@ -119,12 +126,14 @@ async function main() {
       if (grant.user_id !== "member" || grant.project_id !== "A" || grant.role !== "QA Auditor") return;
       change(project,"B");
       await waitFor(() => !root.querySelector('option[value="member"]') && button("Assign Role").disabled);
+      document.body.dataset.step="4";
       const authNode=document.createElement("div");
       document.body.appendChild(authNode);
       client.renderAuth(authNode);
       await waitFor(() => window.login && window.signup);
       if (window.login.signUpUrl !== "/register" || window.signup.signInUrl !== "/login" ||
           window.signup.forceRedirectUrl !== "/" || !authNode.textContent.includes("administrator must approve")) return;
+      document.body.dataset.step="5";
       const paths = [];
       client.apiClient.defaults.adapter = async config => {
         paths.push([config.method,config.url,config.data && JSON.parse(config.data)]);
@@ -145,6 +154,7 @@ async function main() {
                        {id:"other",name:"Peer",role:"QA Auditor",score:null,submitted:true}]};
       const context = (id,role,review) => ({sessionData:{qems_user_id:id},activeProjectId:"A",
         projectUsers:[{id,project_role:role}],calibrations:[review],events:[],taxonomy:{},addToast:()=>{}});
+      document.body.dataset.step="6";
       const setup = makeNode();
       window.fixture=context("lead","QA Manager",session);
       window.fixture.projectUsers.push({id:"one",project_role:"QA Auditor"},
@@ -158,6 +168,7 @@ async function main() {
       await waitFor(()=>paths.length===1);
       const creation=paths.shift();
       if (creation[1]!=="/projects/A/calibrations" || creation[2].participantIds.join()!=="one,two") return;
+      document.body.dataset.step="7";
       const own = makeNode();
       window.fixture=context("me","QA Auditor",session);
       client.renderDerived(own);
@@ -167,6 +178,7 @@ async function main() {
       find(own,"Submit").click();
       await waitFor(()=>paths.length===1);
       if (paths[0][1]!=="/projects/A/calibrations/session/participants/me/score" || paths[0][2].score!==0) return;
+      document.body.dataset.step="8";
       const lead = makeNode();
       window.fixture=context("lead","QA Manager",{...session,canFacilitate:true,readyToReveal:true,
         participants:session.participants.map(p=>({...p,submitted:true}))});
@@ -176,6 +188,7 @@ async function main() {
       find(lead,"Finalize and reveal scores").click();
       await waitFor(()=>paths.length===2);
       if (paths[1][1]!=="/projects/A/calibrations/session/reveal") return;
+      document.body.dataset.step="9";
       const done = makeNode();
       window.fixture=context("lead","QA Manager",{...session,canFacilitate:true,status:"Completed",revealed:true,
         finalCalibratedScore:40,scoreVariance:80,
@@ -188,6 +201,7 @@ async function main() {
       await waitFor(()=>paths.length===3);
       if (paths[2][0]!=="patch" || paths[2][1]!=="/projects/A/calibrations/session/consensus" ||
           JSON.stringify(paths[2][2])!==JSON.stringify({decisionRationale:"Aligned"})) return;
+      document.body.dataset.step="10";
       const report = makeNode();
       window.fixture=context("owner","Frontline Employee",session);
       let downloaded = false;
@@ -198,7 +212,7 @@ async function main() {
       find(report,"Download CSV").click();
       await waitFor(()=>downloaded);
       if (paths.length !== 5 || paths[4][1]!=="/projects/A/reports/templates/mine/download") return;
-      if (!unexpected.length) document.body.textContent = "pass";
+      if (!unexpected.length) { delete document.body.dataset.step; document.body.textContent = "pass"; }
     })();
   </script>`);
   const chrome = path.join(process.env.ProgramFiles, "Google/Chrome/Application/chrome.exe");
@@ -206,7 +220,7 @@ async function main() {
     "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--host-resolver-rules=MAP * ~NOTFOUND",
     "--user-data-dir=" + path.join(dir, "profile"), "--virtual-time-budget=3500", "--dump-dom", require("node:url").pathToFileURL(page).href],
     { encoding: "utf8", timeout: 30000, windowsHide: true });
-  if (result.status !== 0 || !result.stdout.includes("<body>pass</body>")) throw Error("Browser check failed");
+  if (result.status !== 0 || !result.stdout.includes("<body>pass</body>")) throw Error("Browser check failed at "+result.stdout.match(/data-step="(\d+)"/)?.[1]);
   console.log("Calibration creation, scoring, reveal, consensus, CSV, Clerk redirect props, account denial/retry, 4 AI journeys and roster grant/switch passed without tenant directory access");
 }
-main().catch(() => { console.error("Browser check failed"); process.exitCode = 1; });
+main().catch(e => { console.error(e.message); process.exitCode = 1; });

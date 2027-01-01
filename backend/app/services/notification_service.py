@@ -158,12 +158,13 @@ class NotificationService:
         session: AsyncSession,
         user_id: str,
         tenant_id: str,
-        limit: int = 50
+        limit: int = 50,
+        project_id: str | None = None
     ) -> List[Notification]:
         stmt = (
             select(Notification)
             .filter_by(user_id=user_id, tenant_id=tenant_id)
-            .where(Notification.link.in_(visible_event_ids(tenant_id, user_id)))
+            .where(Notification.link.in_(visible_event_ids(tenant_id, user_id, project_id)))
             .order_by(Notification.created_at.desc())
             .limit(limit)
         )
@@ -174,10 +175,11 @@ class NotificationService:
         session: AsyncSession,
         notification_id: str,
         user_id: str,
-        tenant_id: str
+        tenant_id: str,
+        project_id: str | None = None
     ) -> None:
         stmt = select(Notification).filter_by(id=notification_id, user_id=user_id, tenant_id=tenant_id)
-        stmt = stmt.where(Notification.link.in_(visible_event_ids(tenant_id, user_id)))
+        stmt = stmt.where(Notification.link.in_(visible_event_ids(tenant_id, user_id, project_id)))
         notif = (await session.execute(stmt)).scalars().first()
         if notif:
             notif.is_read = True
@@ -186,13 +188,14 @@ class NotificationService:
         self,
         session: AsyncSession,
         user_id: str,
-        tenant_id: str
+        tenant_id: str,
+        project_id: str | None = None
     ) -> None:
         from sqlalchemy import update
         stmt = (
             update(Notification)
             .where(Notification.user_id == user_id, Notification.tenant_id == tenant_id, Notification.is_read == False)
-            .where(Notification.link.in_(visible_event_ids(tenant_id, user_id)))
+            .where(Notification.link.in_(visible_event_ids(tenant_id, user_id, project_id)))
             .values(is_read=True)
         )
         await session.execute(stmt)

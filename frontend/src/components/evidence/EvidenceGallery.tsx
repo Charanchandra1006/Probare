@@ -13,7 +13,6 @@ import {
 } from 'lucide-react';
 import { useQEMS } from '../../context/QEMSContext';
 import { EvidenceItem } from '../../types';
-import { evidenceApi } from '../../services/api';
 import { formatEventId } from '../../services/api/events';
 
 type EnrichedEvidence = EvidenceItem & {
@@ -24,7 +23,7 @@ type EnrichedEvidence = EvidenceItem & {
 };
 
 export const EvidenceGallery: React.FC = () => {
-  const { events, setSelectedEventId, setActiveSection, addToast } = useQEMS();
+  const { current: isCurrent, api: { evidenceApi }, events, setSelectedEventId, setActiveSection, addToast } = useQEMS();
   const [filterType, setFilterType] = useState<string>('ALL');
   const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
   const [failedPreviews, setFailedPreviews] = useState<Record<string, boolean>>({});
@@ -134,7 +133,7 @@ export const EvidenceGallery: React.FC = () => {
   const handleDownload = async (eventId: string, evidenceId: string, fileName: string) => {
     try {
       const url = await evidenceApi.getDownloadUrl(eventId, evidenceId, false);
-      window.open(url, '_blank', 'noopener,noreferrer');
+      isCurrent() && window.open(url, '_blank', 'noopener,noreferrer');
       addToast({
         type: 'info',
         title: 'Evidence Download Ready',
@@ -392,7 +391,7 @@ export const EvidenceGallery: React.FC = () => {
               <div className="flex items-center space-x-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => window.open(modalItem.url, '_blank', 'noopener,noreferrer')}
+                  onClick={() => isCurrent() && window.open(modalItem.url, '_blank', 'noopener,noreferrer')}
                   className="px-2.5 py-1 border border-qems-border rounded text-xs font-medium text-qems-text-secondary hover:bg-qems-bg-white inline-flex items-center space-x-1"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />

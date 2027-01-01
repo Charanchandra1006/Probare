@@ -39,7 +39,7 @@ export const CommandPalette: React.FC = () => {
     toggleTheme,
   } = useQEMS();
 
-  const roleNavItems = useRoleNavigation(currentRole);
+  const roleNavItems = useRoleNavigation(currentRole, sessionData.can_create_project);
   const allowedSectionIds = new Set(roleNavItems.map((item) => item.id));
 
   const [query, setQuery] = useState('');

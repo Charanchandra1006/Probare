@@ -11,7 +11,7 @@ import {
   ChevronUp,
 } from 'lucide-react';
 import { useQEMS } from '../../context/QEMSContext';
-import { adminApi, projectsApi, ProjectResponse, TaxonomyConfig, formatProjectId } from '../../services/api';
+import { ProjectResponse, TaxonomyConfig, formatProjectId } from '../../services/api';
 import type { ProjectUser } from '../../services/api/projects';
 import { ALLOWED_USER_ROLES } from '../../types';
 import { useQueryClient } from '@tanstack/react-query';
@@ -54,7 +54,7 @@ const buildTaxonomyOverride = (
 };
 
 export const Administration: React.FC = () => {
-  const { addToast } = useQEMS();
+  const { scopeKey, api: { adminApi, projectsApi }, addToast, sessionData, refreshAccess } = useQEMS();
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<'projects' | 'users'>('projects');
 
@@ -107,21 +107,22 @@ export const Administration: React.FC = () => {
   }, [selectedProjectId, rosterVersion]);
 
   const invalidateProjectCaches = () => {
-    queryClient.invalidateQueries({ queryKey: ['myProjects'] });
-    queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
-    queryClient.invalidateQueries({ queryKey: ['taxonomy'] });
-    queryClient.invalidateQueries({ queryKey: ['projectUsers'] });
+    queryClient.invalidateQueries({ queryKey: [...scopeKey, 'myProjects'] });
+    refreshAccess();
+    queryClient.invalidateQueries({ queryKey: [...scopeKey, 'taxonomy'] });
+    queryClient.invalidateQueries({ queryKey: [...scopeKey, 'projectUsers'] });
   };
 
   const loadProjects = async () => {
     try {
-      const projs = await projectsApi.list();
+      const projs = (await projectsApi.list()).filter(p =>
+        sessionData.project_roles[p.id] === 'System Administrator');
       setProjects(projs);
       if (projs.length > 0 && !selectedProjectId) {
         setSelectedProjectId(projs[0].id);
       }
-    } catch (e) {
-      console.error(e);
+    } catch {
+      setProjects([]);
     }
   };
 
@@ -290,6 +291,7 @@ export const Administration: React.FC = () => {
             <span>Projects & Workspaces</span>
           </button>
           <button
+            disabled={!projects.length}
             onClick={() => setActiveTab('users')}
             className={`py-2.5 px-4 border-b-2 flex items-center space-x-2 transition whitespace-nowrap ${
               activeTab === 'users'
@@ -307,7 +309,7 @@ export const Administration: React.FC = () => {
           {activeTab === 'projects' && (
             <div className="space-y-5">
               {/* Create Project Form */}
-              <form
+              {sessionData.can_create_project && <form
                 onSubmit={handleCreateProject}
                 className="p-4 border border-qems-border rounded-lg bg-qems-bg-surface/60 space-y-3"
               >
@@ -403,7 +405,7 @@ export const Administration: React.FC = () => {
                     <span>{isCreating ? 'Creating...' : 'Create Project'}</span>
                   </button>
                 </div>
-              </form>
+              </form>}
 
               {/* Project Cards Grid */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

@@ -16,11 +16,12 @@ import {
   Lock,
 } from 'lucide-react';
 import { useQEMS } from '../../context/QEMSContext';
-import { ragApi, RagAdviceResponse, RagDocumentItem, formatEventId } from '../../services/api';
+import { RagAdviceResponse, RagDocumentItem, formatEventId } from '../../services/api';
 import { SeverityBadge, StatusBadge } from '../common/StatusBadge';
 
 export const SopAdvisorHub: React.FC = () => {
   const {
+    scopeKey, api: { ragApi },
     activeProjectId,
     currentRole,
     currentUser,
@@ -63,7 +64,7 @@ export const SopAdvisorHub: React.FC = () => {
   }, [activeProjectId]);
 
   const { data: documents = [], isLoading: docsLoading } = useQuery<RagDocumentItem[]>({
-    queryKey: ['ragDocuments', activeProjectId],
+    queryKey: [...scopeKey, 'ragDocuments', activeProjectId],
     queryFn: () => ragApi.listDocuments(activeProjectId),
     enabled: !!activeProjectId,
   });
@@ -82,7 +83,7 @@ export const SopAdvisorHub: React.FC = () => {
       setSelectedFile(null);
       setDocTitle('');
       setSopCode('');
-      await queryClient.invalidateQueries({ queryKey: ['ragDocuments', activeProjectId] });
+      await queryClient.invalidateQueries({ queryKey: [...scopeKey, 'ragDocuments', activeProjectId] });
       addToast({
         type: 'success',
         title: 'SOP Indexed for Project RAG',
@@ -103,7 +104,7 @@ export const SopAdvisorHub: React.FC = () => {
     if (!canManageSops) return;
     try {
       await ragApi.deleteDocument(doc.id, activeProjectId);
-      await queryClient.invalidateQueries({ queryKey: ['ragDocuments', activeProjectId] });
+      await queryClient.invalidateQueries({ queryKey: [...scopeKey, 'ragDocuments', activeProjectId] });
       addToast({
         type: 'info',
         title: 'SOP Removed',

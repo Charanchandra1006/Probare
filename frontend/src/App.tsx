@@ -183,21 +183,9 @@ const AppContent: React.FC = () => {
   );
 };
 
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { ReactQueryDevtools } from '@tanstack/react-query-devtools';
 import { ClerkProvider, SignedIn, SignedOut } from '@clerk/clerk-react';
 import { Login } from './components/auth/Login';
 import { Register } from './components/auth/Register';
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      refetchOnWindowFocus: false,
-      retry: 1,
-      staleTime: 5 * 60 * 1000, // 5 minutes
-    },
-  },
-});
 
 const clerkPubKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY || '';
 
@@ -250,19 +238,16 @@ export default function App() {
 
   return (
     <ClerkProvider publishableKey={clerkPubKey}>
-      <QueryClientProvider client={queryClient}>
-        <ErrorBoundary fallbackTitle="Probare Platform Error">
-          <SignedIn>
-            <QEMSProvider>
-              <AppContent />
-            </QEMSProvider>
-          </SignedIn>
-          <SignedOut>
-            <AuthRouter />
-          </SignedOut>
-        </ErrorBoundary>
-        <ReactQueryDevtools initialIsOpen={false} />
-      </QueryClientProvider>
+      <ErrorBoundary fallbackTitle="Probare Platform Error">
+        <SignedIn>
+          <QEMSProvider>
+            <AppContent />
+          </QEMSProvider>
+        </SignedIn>
+        <SignedOut>
+          <AuthRouter />
+        </SignedOut>
+      </ErrorBoundary>
     </ClerkProvider>
   );
 }

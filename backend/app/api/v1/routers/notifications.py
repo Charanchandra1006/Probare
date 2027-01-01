@@ -24,6 +24,7 @@ class NotificationResponse(BaseModel):
 
 @router.get("", response_model=List[NotificationResponse])
 async def list_notifications(
+    project_id: str | None = None,
     auth_context: AuthContext = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
     service: NotificationService = Depends(get_notification_service)
@@ -31,6 +32,7 @@ async def list_notifications(
     notifs = await service.get_notifications(
         session=session, 
         user_id=auth_context.qems_user_id, 
+        project_id=project_id,
         tenant_id=auth_context.qems_tenant_id
     )
     
@@ -56,6 +58,7 @@ async def list_notifications(
 @router.post("/{notification_id}/read", status_code=status.HTTP_204_NO_CONTENT)
 async def mark_read(
     notification_id: str = Path(...),
+    project_id: str | None = None,
     auth_context: AuthContext = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
     service: NotificationService = Depends(get_notification_service)
@@ -64,6 +67,7 @@ async def mark_read(
         session=session, 
         notification_id=notification_id, 
         user_id=auth_context.qems_user_id, 
+        project_id=project_id,
         tenant_id=auth_context.qems_tenant_id
     )
     await session.commit()
@@ -71,6 +75,7 @@ async def mark_read(
 
 @router.post("/read-all", status_code=status.HTTP_204_NO_CONTENT)
 async def mark_all_read(
+    project_id: str | None = None,
     auth_context: AuthContext = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
     service: NotificationService = Depends(get_notification_service)
@@ -78,6 +83,7 @@ async def mark_all_read(
     await service.mark_all_read(
         session=session, 
         user_id=auth_context.qems_user_id, 
+        project_id=project_id,
         tenant_id=auth_context.qems_tenant_id
     )
     await session.commit()

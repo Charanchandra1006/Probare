@@ -1,24 +1,24 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { communicationsApi } from '../../services/api/communications';
 import { useQEMS } from '../../context/QEMSContext';
 import { Send, FileText, UserCircle } from 'lucide-react';
 
 export const EventCommunication: React.FC<{ eventId: string }> = ({ eventId }) => {
-  const { currentUser, addToast } = useQEMS();
+  const { scopeKey, api: { communicationsApi }, currentUser, addToast } = useQEMS();
   const queryClient = useQueryClient();
   const [message, setMessage] = useState('');
 
   const { data: messagesData, isLoading } = useQuery({
-    queryKey: ['communications', eventId],
+    queryKey: [...scopeKey, 'communications', eventId],
     queryFn: () => communicationsApi.getMessages(eventId),
     refetchInterval: 10000, // Poll every 10s for new messages
   });
 
   const sendMessageMutation = useMutation({
+    mutationKey: [...scopeKey, 'sendMessageMutation'],
     mutationFn: (body: string) => communicationsApi.postMessage(eventId, body),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['communications', eventId] });
+      queryClient.invalidateQueries({ queryKey: [...scopeKey, 'communications', eventId] });
       setMessage('');
     },
     onError: () => {

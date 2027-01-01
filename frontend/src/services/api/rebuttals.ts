@@ -1,10 +1,10 @@
-import { apiClient, getActiveProjectId } from './client';
+import type { AxiosInstance } from 'axios';
 import { RebuttalRecord, DisputeCategory } from '../../types';
 
 
-export const rebuttalsApi = {
+export const rebuttalsApi = (apiClient: AxiosInstance, projectId: string) => ({
   submitRebuttal: async (eventId: string, data: { category: DisputeCategory, explanation: string, evidenceFiles: any[] }): Promise<RebuttalRecord> => {
-    const response = await apiClient.post(`/projects/${getActiveProjectId()}/quality-events/${eventId}/rebuttal`, {
+    const response = await apiClient.post(`/projects/${projectId}/quality-events/${eventId}/rebuttal`, {
       category: data.category,
       explanation: data.explanation,
       evidence_files: data.evidenceFiles || [],
@@ -13,7 +13,7 @@ export const rebuttalsApi = {
   },
   
   resolveRebuttal: async (eventId: string, data: { decision: string, rationale: string, expected_version: number }): Promise<any> => {
-    const response = await apiClient.post(`/projects/${getActiveProjectId()}/quality-events/${eventId}/rebuttal/decision`, data);
+    const response = await apiClient.post(`/projects/${projectId}/quality-events/${eventId}/rebuttal/decision`, data);
     return response.data.data;
   },
-};
+});

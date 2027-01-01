@@ -24,7 +24,7 @@ export interface NavItemDef {
   badgeColor?: string;
 }
 
-export const useRoleNavigation = (role: UserRole): NavItemDef[] => {
+const roleItems = (role: UserRole): NavItemDef[] => {
   const allItems: Record<string, NavItemDef> = {
     command: { id: 'COMMAND CENTER', label: 'Command Center', icon: LayoutDashboard, badgeType: 'alerts', badgeColor: 'bg-rose-100 text-rose-700' },
     myWork: { id: 'MY WORK', label: 'My Work', icon: CheckSquare, badgeType: 'tasks', badgeColor: 'bg-indigo-100 text-indigo-700' },
@@ -90,4 +90,12 @@ export const useRoleNavigation = (role: UserRole): NavItemDef[] => {
     default:
       return [allItems.myWork, allItems.events];
   }
+};
+
+export const useRoleNavigation = (role: UserRole, canCreateProject = false) => {
+  const items = roleItems(role);
+  if (canCreateProject && role !== 'System Administrator') {
+    return [...items, { id: 'ADMINISTRATION' as const, label: 'Create Project', icon: Settings }];
+  }
+  return items;
 };

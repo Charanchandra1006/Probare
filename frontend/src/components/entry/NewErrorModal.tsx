@@ -14,11 +14,11 @@ import {
 } from "lucide-react";
 import { useQEMS } from "../../context/QEMSContext";
 import { Severity, QualityEvent } from "../../types";
-import { aiApi, evidenceApi } from "../../services/api";
 import { useQueryClient } from "@tanstack/react-query";
 
 export const NewErrorModal: React.FC = () => {
   const {
+    current, scopeKey, api: { aiApi, evidenceApi },
     isNewErrorModalOpen,
     setIsNewErrorModalOpen,
     currentUser,
@@ -232,7 +232,6 @@ export const NewErrorModal: React.FC = () => {
         description: `Refined description & classified as "${data.errorType || "Quality Error"}" (${data.suggestedSeverity || currentSeverity}).`,
       });
     } catch (err: any) {
-      console.warn("AI classify failed:", err);
       const detail = err?.response?.data?.detail;
       const reason =
         (typeof detail === "object"
@@ -469,7 +468,7 @@ export const NewErrorModal: React.FC = () => {
           try {
             await evidenceApi.upload(newEv.id, file, file.name);
           } catch (uploadErr: any) {
-            console.warn("Evidence upload failed:", uploadErr);
+            if (!current()) return;
             uploadFailures++;
             if (!firstUploadError) {
               firstUploadError =
@@ -480,7 +479,7 @@ export const NewErrorModal: React.FC = () => {
             }
           }
         }
-        await queryClient.invalidateQueries({ queryKey: ["events"] });
+        await queryClient.invalidateQueries({ queryKey: [...scopeKey, "events"] });
         if (uploadFailures > 0) {
           addToast({
             type: "warning",
@@ -503,7 +502,6 @@ export const NewErrorModal: React.FC = () => {
       setSelectedEventId(newEv.id);
       setActiveSection("QUALITY EVENTS");
     } catch (err: any) {
-      console.error(err);
       const errMsg =
         err?.response?.data?.detail ||
         err?.response?.data?.error?.message ||

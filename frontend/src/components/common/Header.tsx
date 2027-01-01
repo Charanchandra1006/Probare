@@ -24,8 +24,6 @@ import { useQEMS } from '../../context/QEMSContext';
 import { UserRole, ALLOWED_USER_ROLES } from '../../types';
 import { UserButton } from '@clerk/clerk-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { projectsApi } from '../../services/api/projects';
-import { setActiveProjectId } from '../../services/api/client';
 
 const formatNotificationTime = (raw: string): string => {
   if (!raw) return 'Just now';
@@ -40,6 +38,7 @@ const formatNotificationTime = (raw: string): string => {
 
 export const Header: React.FC = () => {
   const {
+    scopeKey, api: { projectsApi },
     currentRole,
     setCurrentRole,
     currentUser,
@@ -95,7 +94,7 @@ export const Header: React.FC = () => {
   
   const queryClient = useQueryClient();
   const { data: projects = [] } = useQuery({
-    queryKey: ['myProjects'],
+    queryKey: [...scopeKey, 'myProjects'],
     queryFn: projectsApi.list
   });
 
@@ -153,10 +152,6 @@ export const Header: React.FC = () => {
                 const newProjectId = e.target.value;
                 if (newProjectId) {
                   setSelectedProjectId(newProjectId);
-                  setActiveProjectId(newProjectId);
-                  setSelectedEventId(null);
-                  queryClient.invalidateQueries();
-                  addToast({ type: 'success', title: 'Project Switched', description: `Now viewing project: ${e.target.options[e.target.selectedIndex].text}` });
                 }
               }}
             >
@@ -210,7 +205,7 @@ export const Header: React.FC = () => {
               const nextOpen = !isNotifOpen;
               setIsNotifOpen(nextOpen);
               if (nextOpen) {
-                queryClient.invalidateQueries({ queryKey: ['notifications'] });
+                queryClient.invalidateQueries({ queryKey: [...scopeKey, 'notifications'] });
               }
             }}
             className="h-8 w-8 relative flex items-center justify-center rounded-md border border-qems-border text-qems-text-muted hover:text-qems-text-primary :text-white hover:bg-qems-bg-surface :bg-slate-800 transition"
@@ -259,7 +254,7 @@ export const Header: React.FC = () => {
                           markNotificationRead(notif.id);
                         }
                         if (notif.linkId && /^[A-Z0-9\-_]{6,60}$/i.test(notif.linkId)) {
-                          queryClient.invalidateQueries({ queryKey: ['events'] });
+                          queryClient.invalidateQueries({ queryKey: [...scopeKey, 'events'] });
                           setSelectedEventId(notif.linkId);
                           setActiveSection('QUALITY EVENTS');
                         }

@@ -1,4 +1,4 @@
-import React, { ErrorInfo, ReactNode } from 'react';
+import React, { ReactNode } from 'react';
 import { AlertOctagon, RotateCcw } from 'lucide-react';
 
 interface Props {
@@ -8,8 +8,6 @@ interface Props {
 
 interface State {
   hasError: boolean;
-  error: Error | null;
-  errorInfo: ErrorInfo | null;
 }
 
 export class ErrorBoundary extends React.Component<Props, State> {
@@ -17,32 +15,15 @@ export class ErrorBoundary extends React.Component<Props, State> {
     super(props);
     this.state = {
       hasError: false,
-      error: null,
-      errorInfo: null,
     };
   }
 
-  public static getDerivedStateFromError(error: Error): State {
-    return { hasError: true, error, errorInfo: null };
-  }
-
-  public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error('QEMS Uncaught Component Exception:', error, errorInfo);
-    this.setState({ errorInfo });
+  public static getDerivedStateFromError(): State {
+    return { hasError: true };
   }
 
   private handleReset = () => {
-    this.setState({ hasError: false, error: null, errorInfo: null });
-  };
-
-  private handlePurgeStorage = () => {
-    try {
-      localStorage.removeItem('qems_events_v2');
-      localStorage.removeItem('qems_calibrations_v2');
-      window.location.reload();
-    } catch (e) {
-      window.location.reload();
-    }
+    this.setState({ hasError: false });
   };
 
   public render() {
@@ -63,16 +44,10 @@ export class ErrorBoundary extends React.Component<Props, State> {
                   {this.props.fallbackTitle || 'Operational Workspace Interrupted'}
                 </h2>
                 <p className="text-xs text-qems-text-muted ">
-                  An isolated rendering anomaly occurred. Session state is safeguarded.
+                  This workspace could not be displayed. Retry or reload the application.
                 </p>
               </div>
             </div>
-
-            {this.state.error && (
-              <div className="p-3 bg-qems-bg-surface rounded border border-qems-border text-xs font-mono text-qems-danger-dark overflow-x-auto">
-                {this.state.error.message || 'Unknown error'}
-              </div>
-            )}
 
             <div className="flex items-center justify-between pt-2 border-t border-qems-border-light ">
               <button
@@ -86,10 +61,10 @@ export class ErrorBoundary extends React.Component<Props, State> {
 
               <button
                 type="button"
-                onClick={this.handlePurgeStorage}
+                onClick={() => window.location.reload()}
                 className="text-xs text-qems-text-muted hover:text-qems-danger :text-rose-400 underline transition"
               >
-                Restore Factory Defaults
+                Reload application
               </button>
             </div>
           </div>

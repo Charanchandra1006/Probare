@@ -1,4 +1,4 @@
-import { apiClient as api, getActiveProjectId } from './client';
+import type { AxiosInstance } from 'axios';
 
 export interface CommunicationMessage {
   id: string;
@@ -22,24 +22,21 @@ export interface PaginatedMessages {
   total_count: number;
 }
 
-export const communicationsApi = {
+export const communicationsApi = (apiClient: AxiosInstance, projectId: string) => ({
   getConversation: async (eventId: string): Promise<Conversation> => {
-    const projectId = getActiveProjectId();
-    const { data } = await api.get(`/projects/${projectId}/quality-events/${eventId}/conversation`);
+    const { data } = await apiClient.get(`/projects/${projectId}/quality-events/${eventId}/conversation`);
     return data;
   },
   
   getMessages: async (eventId: string, skip = 0, limit = 50): Promise<PaginatedMessages> => {
-    const projectId = getActiveProjectId();
-    const { data } = await api.get(`/projects/${projectId}/quality-events/${eventId}/conversation/messages`, {
+    const { data } = await apiClient.get(`/projects/${projectId}/quality-events/${eventId}/conversation/messages`, {
       params: { skip, limit }
     });
     return data;
   },
   
   postMessage: async (eventId: string, body: string, attachmentIds: string[] = []): Promise<CommunicationMessage> => {
-    const projectId = getActiveProjectId();
-    const { data } = await api.post(`/projects/${projectId}/quality-events/${eventId}/conversation/messages`, {
+    const { data } = await apiClient.post(`/projects/${projectId}/quality-events/${eventId}/conversation/messages`, {
       body,
       attachment_ids: attachmentIds
     });
@@ -47,7 +44,6 @@ export const communicationsApi = {
   },
   
   markRead: async (eventId: string, messageId: string): Promise<void> => {
-    const projectId = getActiveProjectId();
-    await api.post(`/projects/${projectId}/quality-events/${eventId}/conversation/messages/${messageId}/read`);
+    await apiClient.post(`/projects/${projectId}/quality-events/${eventId}/conversation/messages/${messageId}/read`);
   }
-};
+});

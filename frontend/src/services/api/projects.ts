@@ -1,4 +1,4 @@
-import { apiClient } from './client';
+import type { AxiosInstance } from 'axios';
 
 export interface TaxonomyConfig {
   processes: Record<string, any>;
@@ -42,7 +42,7 @@ export const formatProjectId = (p?: { id?: string; project_code?: string } | nul
   return p.id ? `PRJ-${p.id.slice(0, 5).toUpperCase()}` : '';
 };
 
-export const projectsApi = {
+export const projectsApi = (apiClient: AxiosInstance) => ({
   list: async (): Promise<ProjectResponse[]> => {
     const { data } = await apiClient.get('/projects');
     return data;
@@ -75,4 +75,4 @@ export const projectsApi = {
   delete: async (projectId: string): Promise<void> => {
     await apiClient.delete(`/projects/${projectId}`);
   },
-};
+});

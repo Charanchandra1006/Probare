@@ -1,4 +1,4 @@
-import { apiClient } from './client';
+import type { AxiosInstance } from 'axios';
 import { CalibrationSession } from '../../types';
 
 export const formatCalibrationId = (s?: { id?: string; sessionCode?: string } | null): string => {
@@ -7,7 +7,7 @@ export const formatCalibrationId = (s?: { id?: string; sessionCode?: string } | 
   return s.id ? `CAL-${s.id.slice(0, 5).toUpperCase()}` : '';
 };
 
-export const calibrationsApi = {
+export const calibrationsApi = (apiClient: AxiosInstance) => ({
   getCalibrations: async (projectId: string): Promise<CalibrationSession[]> => {
     const response = await apiClient.get(`/projects/${projectId}/calibrations`);
     return response.data;
@@ -51,4 +51,4 @@ export const calibrationsApi = {
   deleteSession: async (projectId: string, sessionId: string): Promise<void> => {
     await apiClient.delete(`/projects/${projectId}/calibrations/${sessionId}`);
   },
-};
+});

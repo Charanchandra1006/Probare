@@ -21,7 +21,7 @@ import {
 import { useQEMS } from '../../context/QEMSContext';
 import { StatusBadge, SeverityBadge, SLABadge } from '../common/StatusBadge';
 import { QualityEvent } from '../../types';
-import { eventsApi, formatEventId, NLSearchResult, NLSearchItem } from '../../services/api/events';
+import { formatEventId, NLSearchResult, NLSearchItem } from '../../services/api/events';
 import {
   QualityEventFilters,
   DEFAULT_EVENT_FILTERS,
@@ -31,6 +31,7 @@ import {
 
 export const QualityEventsTable: React.FC = () => {
   const {
+    api: { eventsApi },
     events,
     searchQuery,
     setSearchQuery,

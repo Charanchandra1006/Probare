@@ -41,7 +41,6 @@ import {
   RootCauseAnalysis,
   CorrectiveAction,
 } from "../../types";
-import { aiApi, evidenceApi } from "../../services/api";
 import { formatEventId } from "../../services/api/events";
 import { EventCommunication } from "./EventCommunication";
 
@@ -156,6 +155,7 @@ export const ErrorDetailWorkspace: React.FC = () => {
   const [isUploadingEvidence, setIsUploadingEvidence] = useState(false);
   const [audioUrls, setAudioUrls] = useState<Record<string, string>>({});
   const {
+    current: isCurrent, scopeKey, api: { aiApi, evidenceApi },
     selectedEventId,
     setSelectedEventId,
     events,
@@ -421,7 +421,6 @@ export const ErrorDetailWorkspace: React.FC = () => {
         });
       }
     } catch (err) {
-      console.warn("AI RCA unavailable:", err);
       addToast({
         type: "warning",
         title: "AI Root Cause Unavailable",
@@ -765,7 +764,7 @@ export const ErrorDetailWorkspace: React.FC = () => {
                             uploadedCount++;
                           }
                           await queryClient.invalidateQueries({
-                            queryKey: ["events"],
+                            queryKey: [...scopeKey, "events"],
                           });
                           addToast({
                             type: "success",
@@ -844,7 +843,7 @@ export const ErrorDetailWorkspace: React.FC = () => {
                               evItem.id,
                               true,
                             );
-                            window.open(url, "_blank", "noopener,noreferrer");
+                            isCurrent() && window.open(url, "_blank", "noopener,noreferrer");
                           } catch (err: any) {
                             addToast({
                               type: "error",
@@ -870,7 +869,7 @@ export const ErrorDetailWorkspace: React.FC = () => {
                               evItem.id,
                               false,
                             );
-                            window.open(url, "_blank", "noopener,noreferrer");
+                            isCurrent() && window.open(url, "_blank", "noopener,noreferrer");
                           } catch (err: any) {
                             addToast({
                               type: "error",

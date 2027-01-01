@@ -1,12 +1,6 @@
-import { apiClient, getActiveProjectId } from './client';
+import type { AxiosInstance } from 'axios';
 
-function projectParams() {
-  const project_id = getActiveProjectId();
-  if (!project_id) throw new Error('Select a project before using AI.');
-  return { params: { project_id } };
-}
-
-export const aiApi = {
+export const aiApi = (apiClient: AxiosInstance, projectId: string) => ({
   classify: async (data: any) => {
     const response = await apiClient.post('/ai/categorize', {
       event_id: data.eventId || data.event_id || 'new-draft',
@@ -14,7 +8,7 @@ export const aiApi = {
       process_area: data.processArea || data.process_area,
       available_error_types: data.availableErrorTypes,
       available_sops: data.availableSops,
-    }, projectParams());
+    }, { params: { project_id: projectId } });
     return response.data;
   },
   
@@ -22,7 +16,7 @@ export const aiApi = {
     const response = await apiClient.post('/ai/root-cause-suggestion', {
       event_id: data.eventId || data.event_id || 'rca-draft',
       event_context: data,
-    }, projectParams());
+    }, { params: { project_id: projectId } });
     return response.data;
   },
   
@@ -30,7 +24,7 @@ export const aiApi = {
     const response = await apiClient.post('/ai/ask', {
       query: data.prompt,
       context: data.context || {},
-    }, projectParams());
+    }, { params: { project_id: projectId } });
     return {
       ...response.data,
       response: response.data?.answer || response.data?.response || '',
@@ -40,7 +34,7 @@ export const aiApi = {
   insights: async (data: { question: string }) => {
     const response = await apiClient.post('/ai/trend-analysis', {
       scope: { question: data.question },
-    }, projectParams());
+    }, { params: { project_id: projectId } });
     return response.data;
   },
-};
+});

@@ -4,7 +4,7 @@ Each row is a test obligation, not a claim of coverage. P requires one exact mem
 
 | Method and final path | Authority | Positive | Boundary denial |
 |---|---|---|---|
-| GET /api/v1/auth/me | Self identity | current actor | other actor or revoked scope |
+| GET /api/v1/auth/me | Self identity | exact project roles and independent creation hint | malformed membership, revoke, no inferred tenant grant |
 | POST /api/v1/auth/register | Clerk mapping only | mapped subject | unmapped subject |
 | GET /api/v1/admin/users | T LIST_USERS | persisted admin, own tenant | project admin or foreign parent |
 | POST /api/v1/admin/users/roles | P grant M01 | roster member or existing same-tenant ID, non-admin role | sibling admin, foreign ID or privileged target |
@@ -50,9 +50,9 @@ Each row is a test obligation, not a claim of coverage. P requires one exact mem
 | GET /api/v1/projects/{project_id}/quality-events/{event_id}/conversation/messages | E conversation | allowed actor and visible row | unrelated row or sibling child |
 | POST /api/v1/projects/{project_id}/quality-events/{event_id}/conversation/messages | E conversation | allowed actor and visible row | unrelated row or sibling child |
 | POST /api/v1/projects/{project_id}/quality-events/{event_id}/conversation/messages/{message_id}/read | E conversation | allowed actor and visible row | unrelated row or sibling child |
-| GET /api/v1/notifications | Self linked event | current actor | other actor or revoked scope |
-| POST /api/v1/notifications/{notification_id}/read | Self linked event | current actor | other actor or revoked scope |
-| POST /api/v1/notifications/read-all | Self linked event | current actor | other actor or revoked scope |
+| GET /api/v1/notifications | Self linked event, optional project filter | current actor and selected project | sibling, other actor or revoked scope |
+| POST /api/v1/notifications/{notification_id}/read | Self linked event, optional project filter | current actor and selected project | sibling, other actor or revoked scope |
+| POST /api/v1/notifications/read-all | Self linked event, optional project filter | current actor and selected project | sibling, other actor or revoked scope |
 | GET /api/v1/sync/changes | E per project | allowed actor and visible row | unrelated row or sibling child |
 | POST /api/v1/sync/push | E create or edit | allowed actor and visible row | unrelated row or sibling child |
 | GET /api/v1/config/state-machine | Public config | anonymous read | no private fields |
