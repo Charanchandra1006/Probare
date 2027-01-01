@@ -107,6 +107,47 @@ def configure_derived(base):
     lab.verify = verify
 
 
+def configure_graph(base):
+    harness.BASE = "f6000417273b93832e6eb55a80eb99efb5de195d"
+    harness.require(harness.git("rev-parse", "--verify", harness.BASE + "^{commit}").decode().strip() == harness.BASE,
+                    "verified Phase 1B.3 checkpoint required")
+    harness.TEST = "backend/tests/api/test_graph_inbox.py"
+    harness.SELECT["graph"] = "test_graph_inbox or test_ms_webhooks or test_inbox_worker_processes_ms_graph_event"
+    harness.SELECT["regression"] += " or test_identity or test_jwt_security or test_derived_data or " + harness.SELECT["graph"]
+    lab = harness.lab
+    lab.HEAD, lab.PRIOR = "l2a3b4c5d6e7", "k1f2a3b4c5d6"
+    if base:
+        return
+    lab.HEAD, lab.PRIOR = "m3a4b5c6d7e8", lab.HEAD
+    previous = lab.verify
+
+    async def verify(private, name, expected=None, marker=False):
+        await previous(private, name, expected, marker)
+        if not expected:
+            return
+        conn = await lab.connect(private, name)
+        try:
+            if expected == lab.PRIOR:
+                await conn.execute("""
+                    insert into microsoft_subscriptions(id,tenant_id,subscription_id,resource,expiration_date)
+                        values ('s','p0-prior','old','held',now());
+                    insert into microsoft_resource_mappings(id,tenant_id,internal_entity_type,internal_entity_id,
+                        microsoft_resource_id,microsoft_resource_type) values ('m','p0-prior','old','x','external','held');
+                    insert into integration_events(id,source,payload,status,retry_count)
+                        values ('e','MICROSOFT_GRAPH','{}','PENDING',0);
+                """)
+            elif marker:
+                harness.require(await conn.fetchval("""
+                    select count(*) from microsoft_subscriptions s, microsoft_resource_mappings m, integration_events e
+                    where s.id='s' and s.resource='held' and s.project_id is null and s.audit_actor_id is null
+                    and s.lifecycle_status is null and m.id='m' and m.subscription_ref is null
+                    and m.microsoft_resource_id='external' and e.id='e' and e.status='PENDING'
+                    and e.payload='{}'::jsonb""") == 1, "legacy Graph records changed")
+        finally:
+            await conn.close()
+    lab.verify = verify
+
+
 def migration():
     try:
         with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
@@ -124,12 +165,12 @@ def snapshot(work, base, selection):
     (work / matrix).parent.mkdir(parents=True, exist_ok=True)
     (work / matrix).write_bytes((harness.ROOT / matrix).read_bytes())
     if base:
-        if harness.TEST.endswith(("test_identity.py", "test_derived_data.py")):
+        if harness.TEST.endswith(("test_identity.py", "test_derived_data.py", "test_graph_inbox.py")):
             harness.require(selection == "suite", "use --base only for the pinned suite")
             (work / matrix).write_bytes(harness.git("show", harness.BASE + ":" + matrix.as_posix()))
         return original(work, base, selection)
     extras = set(harness.git("ls-files", "-o", "--exclude-standard", "--", *harness.PATHS).decode().splitlines())
-    harness.require(extras <= {harness.TEST, "backend/app/services/access_policy.py",
+    harness.require(extras <= {harness.TEST, "backend/app/services/graph_inbox.py", "backend/alembic/versions/m3a4b5c6d7e8_graph.py", "backend/app/services/access_policy.py",
                                "backend/alembic/versions/l2a3b4c5d6e7_derived.py",
                                "backend/app/services/identity.py", "backend/app/services/tokens.py",
                                "backend/alembic/versions/k1f2a3b4c5d6_identity.py"}, "review extra sources")
@@ -153,6 +194,8 @@ def snapshot(work, base, selection):
 def main():
     if "--identity" in sys.argv:
         configure_identity("--base" in sys.argv)
+    if "--graph" in sys.argv:
+        configure_graph("--base" in sys.argv)
     if "--derived" in sys.argv:
         configure_derived("--base" in sys.argv)
     parser = argparse.ArgumentParser()
@@ -161,9 +204,12 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--identity", action="store_true")
     mode.add_argument("--derived", action="store_true")
+    mode.add_argument("--graph", action="store_true")
     args = parser.parse_args()
     lab = harness.lab
     venv = ".venv/phase1b-identity" if args.identity else ".venv/phase1b"
+    if args.graph:
+        venv = ".venv/phase1b-graph"
     if args.derived:
         venv = ".venv/phase1b-derived"
     harness.require(os.name == "nt" and Path(sys.prefix) == lab.ROOT / venv
@@ -181,9 +227,9 @@ def main():
                 script, payload = lab.__file__, [private, job, db, 0, 0]
             start = time.perf_counter()
             worker = [script, "--worker"]
-            if args.identity or args.derived:
+            if args.identity or args.derived or args.graph:
                 worker = [__file__, "--worker" if job == "suite" else "--migration",
-                          "--derived" if args.derived else "--identity"]
+                          "--graph" if args.graph else "--derived" if args.derived else "--identity"]
                 if args.base:
                     worker.append("--base")
             result = subprocess.run([sys.executable, "-I", *worker],
@@ -197,6 +243,8 @@ if __name__ == "__main__":
     if sys.argv[1:2] in (["--worker"], ["--migration"]):
         if "--identity" in sys.argv:
             configure_identity("--base" in sys.argv)
+        if "--graph" in sys.argv:
+            configure_graph("--base" in sys.argv)
         if "--derived" in sys.argv:
             configure_derived("--base" in sys.argv)
         sys.exit(harness.worker() if sys.argv[1] == "--worker" else migration())

@@ -38,8 +38,8 @@ Each row is a test obligation, not a claim of coverage. P requires one exact mem
 | POST /api/v1/ai/executive-report | P executive | allowed role and local IDs | sibling role or foreign ID |
 | POST /api/v1/ai/confirm-duplicate | E edit both | allowed actor and visible row | unrelated row or sibling child |
 | PATCH /api/v1/ai/invocations/{invocation_id}/feedback | Self invocation + object | current actor | other actor or revoked scope |
-| GET /api/v1/integrations/microsoft/webhooks | Handshake | validation challenge | malformed challenge |
-| POST /api/v1/integrations/microsoft/webhooks | Integration M07 | verified subscription | unknown subscription |
+| GET /api/v1/integrations/microsoft/webhooks | Legacy handshake | single decoded challenge | malformed or body-bearing challenge |
+| POST /api/v1/integrations/microsoft/webhooks | M07 POST challenge or enabled basic Graph delivery | exact challenge or verified subscription, tenant, project and resource | mixed challenge, disabled mode, unverified state or unknown mapping |
 | POST /api/v1/projects/{project_id}/quality-events/{event_id}/rebuttal | E submit rebuttal | allowed actor and visible row | unrelated row or sibling child |
 | POST /api/v1/projects/{project_id}/quality-events/{event_id}/rebuttal/decision | E review | allowed actor and visible row | unrelated row or sibling child |
 | POST /api/v1/projects/{project_id}/quality-events/{event_id}/rca | E RCA | allowed actor and visible row | unrelated row or sibling child |

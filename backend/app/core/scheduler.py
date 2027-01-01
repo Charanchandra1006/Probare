@@ -148,9 +148,9 @@ async def run_inbox_job():
             try:
                 await inbox_worker.process_inbox_queue(session, worker_id=socket.gethostname())
                 await session.commit()
-            except Exception as e:
+            except Exception:
                 await session.rollback()
-                logger.error(f"Inbox Job failed: {e}")
+                logger.error("Inbox job failed")
                 
     await run_with_lock("qems:scheduler:inbox", _inbox_inner, ttl_seconds=settings.SLA_CHECK_INTERVAL_SECONDS - 5)
 

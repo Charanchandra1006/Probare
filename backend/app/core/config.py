@@ -68,6 +68,7 @@ class Settings(BaseSettings):
     FRONTEND_APP_URL: str = "https://probare-website.vercel.app"
     
     MS_GRAPH_PROVIDER: str = "mock"
+    MS_GRAPH_WEBHOOK_ENABLED: bool = False
     MS_GRAPH_WEBHOOK_SECRET: str | None = None
     TEAMS_WEBHOOK_URL: str | None = None
     

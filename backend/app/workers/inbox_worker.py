@@ -4,12 +4,8 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
-from app.models.integration import (
-    AuditEvent,
-    IntegrationEvent,
-    MicrosoftResourceMapping,
-    MicrosoftSubscription,
-)
+from app.models.integration import IntegrationEvent
+from app.services.graph_inbox import apply_notification, enabled
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +32,9 @@ class InboxWorker:
             .with_for_update(skip_locked=True)
         )
 
-        result = await session.execute(stmt)
+        if not enabled():
+            stmt = stmt.where(IntegrationEvent.source != "MICROSOFT_GRAPH")
+        result = await session.execute(stmt.execution_options(populate_existing=True))
         events = result.scalars().all()
         if not events:
             return
@@ -45,17 +43,20 @@ class InboxWorker:
 
         for event in events:
             try:
-                if event.source == "MICROSOFT_GRAPH":
-                    await self._handle_ms_graph_event(session, event)
-                else:
-                    logger.warning(f"Unknown inbox event source '{event.source}' for event {event.id}")
-                    event.error_info = f"Unsupported source: {event.source}"
-
-                event.status = "PROCESSED"
-            except Exception as e:
-                logger.error(f"Error processing inbox event {event.id}: {e}")
+                async with session.begin_nested():
+                    if event.source == "MICROSOFT_GRAPH":
+                        await apply_notification(session, event)
+                    else:
+                        event.error_info = "Unsupported source"
+                    event.status = "PROCESSED"
+            except ValueError:
+                event.status = "FAILED"
+                event.error_info = "Unverified delivery"
+            except Exception:
+                logger.error("Inbox processing failed")
+                await session.refresh(event)
                 event.retry_count = (event.retry_count or 0) + 1
-                event.error_info = str(e)
+                event.error_info = "Processing failed"
                 if event.retry_count >= self.MAX_RETRIES:
                     event.status = "FAILED"
                 else:
@@ -63,59 +64,3 @@ class InboxWorker:
                     event.next_attempt_at = current_time + timedelta(seconds=backoff_seconds)
 
         logger.info("Inbox processing cycle complete.")
-
-    async def _handle_ms_graph_event(self, session: AsyncSession, event: IntegrationEvent) -> None:
-        payload = event.payload if isinstance(event.payload, dict) else {}
-        subscription_id = event.subscription_id or payload.get("subscriptionId")
-        lifecycle_event = payload.get("lifecycleEvent")
-        change_type = payload.get("changeType")
-        resource = payload.get("resource")
-        resource_id = (payload.get("resourceData") or {}).get("id") if isinstance(payload.get("resourceData"), dict) else None
-
-        subscription = None
-        if subscription_id:
-            subscription = (
-                await session.execute(
-                    select(MicrosoftSubscription).filter_by(subscription_id=subscription_id)
-                )
-            ).scalars().first()
-
-        tenant_id = event.tenant_id or (subscription.tenant_id if subscription else None)
-
-        if lifecycle_event == "subscriptionRemoved" and subscription:
-            await session.delete(subscription)
-            logger.info(f"Removed expired/revoked Microsoft subscription {subscription_id}")
-        elif lifecycle_event == "reauthorizationRequired" and subscription and payload.get("subscriptionExpirationDateTime"):
-            try:
-                subscription.expiration_date = datetime.fromisoformat(
-                    str(payload["subscriptionExpirationDateTime"]).replace("Z", "+00:00")
-                )
-            except ValueError:
-                pass
-
-        mapping = None
-        lookup_key = resource_id or resource
-        if lookup_key:
-            mapping = (
-                await session.execute(
-                    select(MicrosoftResourceMapping).filter_by(microsoft_resource_id=str(lookup_key))
-                )
-            ).scalars().first()
-
-        if mapping and tenant_id:
-            session.add(
-                AuditEvent(
-                    tenant_id=tenant_id,
-                    project_id=event.project_id,
-                    entity_type=mapping.internal_entity_type,
-                    entity_id=mapping.internal_entity_id,
-                    action="MS_GRAPH_WEBHOOK",
-                    actor_id="system",
-                    new_value={
-                        "change_type": change_type,
-                        "lifecycle_event": lifecycle_event,
-                        "resource": resource,
-                        "external_event_id": event.external_event_id,
-                    },
-                )
-            )

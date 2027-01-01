@@ -21,6 +21,10 @@ def get_instance_id() -> str:
 
 class RequestContextMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
+        if request.scope["path"].rstrip("/") == settings.API_V1_STR + "/integrations/microsoft/webhooks":
+            # Uvicorn's access log formats the ASGI scope at response start.
+            request.state.graph_challenges = request.query_params.getlist("validationToken")
+            request.scope["query_string"] = b""
         request_id = request.headers.get("X-Request-ID", str(uuid.uuid4()))
         correlation_id = request.headers.get("X-Correlation-ID", request_id)
 

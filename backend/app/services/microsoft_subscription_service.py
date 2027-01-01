@@ -1,10 +1,10 @@
 import logging
 import uuid
-from typing import Optional, List
+from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from datetime import datetime, timedelta, timezone
-from app.models.integration import MicrosoftSubscription, MicrosoftResourceMapping
+from app.models.integration import MicrosoftSubscription
 
 logger = logging.getLogger(__name__)
 
@@ -22,15 +22,17 @@ class MicrosoftSubscriptionService:
         expiration_date: datetime
     ) -> MicrosoftSubscription:
         """
-        Creates or updates a Microsoft subscription record idempotently.
+        Register unbound metadata only. This cannot enable verified intake.
         """
         stmt = select(MicrosoftSubscription).filter_by(
             tenant_id=tenant_id,
             subscription_id=external_subscription_id
-        )
+        ).with_for_update().execution_options(populate_existing=True)
         result = await session.execute(stmt)
         sub = result.scalars().first()
 
+        if sub and sub.project_id is not None:
+            raise ValueError("Bound subscriptions require reviewed reconciliation")
         if sub:
             sub.expiration_date = expiration_date
             sub.resource = resource
@@ -52,60 +54,24 @@ class MicrosoftSubscriptionService:
         new_expiration: datetime
     ) -> Optional[MicrosoftSubscription]:
         """
-        Updates the expiration date after a successful renewal.
+        The legacy signature carries no proof of owner or successful renewal.
         """
-        stmt = select(MicrosoftSubscription).filter_by(subscription_id=subscription_id)
-        result = await session.execute(stmt)
-        sub = result.scalars().first()
-        
-        if sub:
-            sub.expiration_date = new_expiration
-            return sub
-        return None
+        raise ValueError("Unscoped renewal unavailable")
 
-    async def delete_subscription(
-        self,
-        session: AsyncSession,
-        subscription_id: str
-    ) -> bool:
-        """
-        Removes a subscription (e.g. after it's removed by MS Graph).
-        """
-        stmt = select(MicrosoftSubscription).filter_by(subscription_id=subscription_id)
-        result = await session.execute(stmt)
-        sub = result.scalars().first()
-        if sub:
-            await session.delete(sub)
-            return True
-        return False
+    async def delete_subscription(self, session: AsyncSession, subscription_id: str) -> bool:
+        raise ValueError("Unscoped deletion unavailable")
 
     async def handle_lifecycle_notification(
-        self,
-        session: AsyncSession,
-        lifecycle_event_type: str,
-        subscription_id: str,
-        tenant_id: str
+        self, session: AsyncSession, lifecycle_event_type: str, subscription_id: str, tenant_id: str
     ) -> None:
-        """
-        Handles lifecycle events like 'subscriptionRemoved', 'missed', 'reauthorizationRequired'.
-        """
-        logger.info(f"Handling lifecycle event '{lifecycle_event_type}' for sub {subscription_id}")
-        
-        if lifecycle_event_type == "subscriptionRemoved":
-            await self.delete_subscription(session, subscription_id)
-        elif lifecycle_event_type in ["missed", "reauthorizationRequired"]:
-            # Need to re-establish the subscription. Usually means we flag it or immediately attempt recreate.
-            # We can log or set it to expired so the reconcile job picks it up.
-            sub = await self.renew_subscription(session, subscription_id, datetime.now(timezone.utc) - timedelta(days=1))
-            if sub:
-                logger.warning(f"Subscription {subscription_id} flagged for recreation due to lifecycle event.")
+        raise ValueError("Only verified inbox deliveries can transition subscriptions")
 
     async def reconcile_subscriptions(
         self,
         session: AsyncSession
     ) -> None:
         """
-        Checks for expired subscriptions and attempts to renew or recreate them.
+        Count subscriptions needing review without mutating provider or local state.
         To be called by a background job.
         """
         # Find all subscriptions expiring in the next 24 hours
@@ -114,7 +80,4 @@ class MicrosoftSubscriptionService:
         result = await session.execute(stmt)
         expiring_subs = result.scalars().all()
         
-        for sub in expiring_subs:
-            logger.info(f"Reconciling subscription {sub.subscription_id} for resource {sub.resource}")
-            # Real implementation would call Graph API to renew and then update expiration date.
-            pass
+        logger.info("Subscriptions needing review: %d", len(expiring_subs))

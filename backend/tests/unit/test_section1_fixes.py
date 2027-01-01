@@ -104,27 +104,40 @@ async def test_notification_process_deliveries_dispatches_email_and_in_app():
 
 
 @pytest.mark.asyncio
-async def test_inbox_worker_processes_ms_graph_event():
-    ev = IntegrationEvent(
-        id="ie-1",
-        source="MICROSOFT_GRAPH",
-        payload={"subscriptionId": "sub-1", "changeType": "updated", "resource": "chats/1"},
-        status="PENDING",
-        subscription_id="sub-1",
-        external_event_id="ext-1",
-        retry_count=0,
-    )
+async def test_inbox_worker_processes_ms_graph_event(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
+    from app.services.graph_inbox import owner_stamp, proof
+
+    monkeypatch.setattr(settings, "MS_GRAPH_PROVIDER", "graph")
+    monkeypatch.setattr(settings, "MS_GRAPH_WEBHOOK_ENABLED", True)
+    monkeypatch.setattr(settings, "MS_GRAPH_WEBHOOK_SECRET", uuid4().hex)
+    directory = str(uuid4())
+    sub = SimpleNamespace(id="local", subscription_id=str(uuid4()), tenant_id="tenant",
+                          project_id="project", resource=f"users/{uuid4()}/messages",
+                          expiration_date=datetime.now(timezone.utc)+timedelta(hours=1),
+                          lifecycle_status="active", audit_actor_id="service")
+    payload = {"kind": "missed"}
+    payload["seal"] = proof("inbox-v1", owner_stamp(sub, directory), "key", payload)
+    ev = IntegrationEvent(source="MICROSOFT_GRAPH", status="PENDING", payload=payload,
+                          tenant_id=sub.tenant_id, project_id=sub.project_id,
+                          subscription_id=sub.subscription_id, idempotency_key="key")
+    # The original unbound notification must no longer count as a successful delivery.
+    legacy = IntegrationEvent(source="MICROSOFT_GRAPH", status="PENDING", subscription_id="sub-1",
+                              payload={"subscriptionId":"sub-1","changeType":"updated","resource":"chats/1"})
     session = AsyncMock()
+    session.begin_nested = MagicMock(return_value=AsyncMock())
+    session.add = MagicMock()
     session.execute.side_effect = [
-        SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [ev])),
-        SimpleNamespace(scalars=lambda: SimpleNamespace(first=lambda: None)),
-        SimpleNamespace(scalars=lambda: SimpleNamespace(first=lambda: None)),
+        SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [legacy, ev])),
+        SimpleNamespace(one_or_none=lambda: (sub, directory)),
     ]
-
-    worker = InboxWorker()
-    await worker.process_inbox_queue(session)
-
+    await InboxWorker().process_inbox_queue(session)
+    assert legacy.status == "FAILED"
     assert ev.status == "PROCESSED"
+    assert sub.lifecycle_status == "missed"
+    session.add.assert_called_once()
+    assert session.add.call_args.args[0].entity_id == sub.id
 
 
 @pytest.mark.asyncio

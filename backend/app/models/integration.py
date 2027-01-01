@@ -215,12 +215,17 @@ class MicrosoftConnection(Base, UUIDMixin, TimestampMixin, TenantMixin):
 
 class MicrosoftSubscription(Base, UUIDMixin, TimestampMixin, TenantMixin):
     __tablename__ = "microsoft_subscriptions"
+    project_id = Column(String(36), ForeignKey("projects.id"))
+    audit_actor_id = Column(String(36), ForeignKey("users.id"))
+    lifecycle_status = Column(String(32))
     resource = Column(String(255), nullable=False)
     subscription_id = Column(String(255), nullable=False, unique=True)
     expiration_date = Column(DateTime(timezone=True), nullable=False)
 
 class MicrosoftResourceMapping(Base, UUIDMixin, TimestampMixin, TenantMixin):
     __tablename__ = "microsoft_resource_mappings"
+    subscription_ref = Column(String(36), ForeignKey("microsoft_subscriptions.id"))
+    __table_args__ = (UniqueConstraint("subscription_ref", "microsoft_resource_id", name="uq_graph_resource"),)
     internal_entity_type = Column(String(100), nullable=False)
     internal_entity_id = Column(String(36), nullable=False, index=True)
     microsoft_resource_id = Column(String(255), nullable=False, index=True)

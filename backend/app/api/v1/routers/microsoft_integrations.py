@@ -1,79 +1,58 @@
-from fastapi import APIRouter, Request, Response, Depends, HTTPException, Query
-from sqlalchemy.ext.asyncio import AsyncSession
-from typing import Any, Dict, Optional
-import logging
-from app.core.database import get_db
-from app.core.config import settings
-from app.models.integration import IntegrationEvent
-import uuid
-from app.core.database import AsyncSessionLocal
+import json
 
-logger = logging.getLogger(__name__)
+from fastapi import APIRouter, Request, Response, Depends, HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import get_db
+from app.services.graph_inbox import enabled, enqueue
 
 router = APIRouter(prefix="/integrations/microsoft", tags=["microsoft-integrations"])
 
+
+async def challenge(request):
+    values = request.state.graph_challenges
+    if (len(values) != 1 or not values[0].strip() or not values[0].isprintable()
+            or len(values[0]) > 8192 or await request.body()):
+        raise HTTPException(400, "Invalid challenge")
+    return Response(values[0], media_type="text/plain", headers={"Cache-Control":"no-store",
+                                                               "X-Content-Type-Options":"nosniff"})
+
+
 @router.get("/webhooks")
-async def validate_webhook(validationToken: str = Query(..., description="Microsoft Graph validation token")):
-    """
-    Handles the Microsoft Graph Webhook subscription validation challenge.
-    Graph sends a GET request with a validationToken query parameter.
-    We must respond within 10s with a 200 OK and text/plain body containing exactly the validationToken.
-    """
-    logger.info("Received Microsoft Graph webhook validation challenge.")
-    # Return exactly the token as text/plain
-    return Response(content=validationToken, media_type="text/plain", status_code=200)
+async def validate_webhook(request: Request):
+    """Compatibility challenge only. Microsoft Graph itself validates by POST."""
+    return await challenge(request)
+
+
+def unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError()
+    return result
+
 
 @router.post("/webhooks")
 async def handle_webhook(request: Request, db: AsyncSession = Depends(get_db)):
-    """
-    Handles incoming Microsoft Graph lifecycle and change notifications.
-    Stores the notification safely as an IntegrationEvent and returns 202 Accepted.
-    """
+    if request.state.graph_challenges:
+        return await challenge(request)
     try:
-        payload = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid JSON payload")
-
-    if "value" not in payload:
-        # Acknowledge gracefully if shape is unexpected but valid JSON
-        return Response(status_code=202)
-
-    events_to_process = []
-    
-    # Validation step (clientState verification can be added here)
-    for notification in payload.get("value", []):
-        client_state = notification.get("clientState")
-        # Ensure it matches expected secret, this is basic MS Graph security for webhooks
-        if settings.MS_GRAPH_WEBHOOK_SECRET and client_state != settings.MS_GRAPH_WEBHOOK_SECRET:
-            logger.warning(f"Webhook clientState mismatch. Ignoring notification.")
-            continue
-            
-        subscription_id = notification.get("subscriptionId")
-        # Basic deduplication strategy based on MS Graph data or generate a unique tracking ID
-        tracking_id = notification.get("id") or str(uuid.uuid4())
-        
-        integration_event = IntegrationEvent(
-            source="MICROSOFT_GRAPH",
-            payload=notification,
-            status="PENDING",
-            subscription_id=subscription_id,
-            external_event_id=tracking_id,
-            idempotency_key=f"msgraph_webhook_{tracking_id}"
-        )
-        db.add(integration_event)
-        events_to_process.append(integration_event)
-
+        body = json.loads(await request.body(), object_pairs_hook=unique_fields)
+    except (ValueError, RecursionError):
+        raise HTTPException(400, "Invalid JSON payload") from None
+    if not enabled():
+        raise HTTPException(403, "Delivery unavailable")
+    items = body.get("value") if isinstance(body, dict) else None
+    if (not isinstance(items, list) or not 1 <= len(items) <= 1000
+            or "validationTokens" in body):
+        raise HTTPException(400, "Invalid notification batch")
     try:
+        for item in items:
+            await enqueue(db, item)
         await db.commit()
-    except Exception as e:
+    except (ValueError, TypeError):
         await db.rollback()
-        logger.error(f"Failed to persist MS Graph webhook events: {e}")
-        # Return 202 to avoid Graph retrying infinitely if it's our internal DB issue, 
-        # or 500 to let Graph retry. Returning 202 is safer to prevent queue flooding if DB is completely down,
-        # but 500 is technically more correct for retry. Let's use 500.
-        raise HTTPException(status_code=500, detail="Internal Server Error")
-
-    # Events are safely stored in DB with status PENDING.
-    # InboxWorker will pick them up transactionally via SKIP LOCKED.
-
+        raise HTTPException(403, "Delivery unavailable") from None
+    except Exception:
+        await db.rollback()
+        raise HTTPException(503, "Delivery unavailable") from None
     return Response(status_code=202)
