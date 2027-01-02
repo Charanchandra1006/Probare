@@ -194,15 +194,6 @@ class GeminiProvider(AIProvider):
                 error_info="Gemini API key is missing. Set AI_API_KEY in backend/.env"
             )
 
-        if not self.api_key.startswith("AIza"):
-            logger.warning(f"AI_API_KEY prefix looks invalid: {self.api_key[:6]}...")
-            return AIAnalysisResult(
-                structured_output={},
-                provider="gemini",
-                model="unknown",
-                error_info="Invalid Gemini API key format. Key should start with 'AIza'. Get one from https://aistudio.google.com/apikey"
-            )
-
         raw_model = (
             request.model_config_override.get("model", DEFAULT_GEMINI_MODEL)
             if request.model_config_override
@@ -221,14 +212,13 @@ class GeminiProvider(AIProvider):
         start_time = time.time()
         candidates_to_try = [model] if model == FALLBACK_GEMINI_MODEL else [model, FALLBACK_GEMINI_MODEL]
         data = None
-        last_status_error = None
         try:
             async with httpx.AsyncClient() as client:
                 for candidate_model in candidates_to_try:
-                    url = f"{self.base_url}/{candidate_model}:generateContent?key={self.api_key}"
-                    response = await client.post(url, json=payload, timeout=30.0)
+                    url = f"{self.base_url}/{candidate_model}:generateContent"
+                    response = await client.post(url, headers={"x-goog-api-key": self.api_key}, json=payload, timeout=30.0)
                     if response.status_code == 404 and candidate_model != candidates_to_try[-1]:
-                        logger.warning(f"Gemini model '{candidate_model}' returned 404; retrying with '{candidates_to_try[-1]}'")
+                        logger.warning("ai_unavailable")
                         continue
                     response.raise_for_status()
                     model = candidate_model
@@ -244,8 +234,7 @@ class GeminiProvider(AIProvider):
                 error_info="OFFLINE: Cannot reach AI provider. Working offline."
             )
         except httpx.HTTPStatusError as e:
-            last_status_error = e
-            logger.error(f"Gemini API returned status {e.response.status_code}: {e.response.text}")
+            logger.error("ai_unavailable")
             return AIAnalysisResult(
                 structured_output={},
                 provider="gemini",
@@ -253,12 +242,12 @@ class GeminiProvider(AIProvider):
                 error_info=f"HTTPStatusError: {e.response.status_code}"
             )
         except Exception as e:
-            logger.error(f"Unexpected error calling Gemini API: {e}")
+            logger.error("ai_unavailable")
             return AIAnalysisResult(
                 structured_output={},
                 provider="gemini",
                 model=model,
-                error_info=f"Exception: {str(e)}"
+                error_info="AI provider failure"
             )
 
         duration_ms = int((time.time() - start_time) * 1000)
@@ -300,10 +289,10 @@ class GeminiProvider(AIProvider):
             )
 
         except Exception as e:
-            logger.error(f"Failed to parse Gemini API response: {e}. Raw response: {data}")
+            logger.error("ai_invalid_response")
             return AIAnalysisResult(
                 structured_output={},
                 provider="gemini",
                 model=model,
-                error_info=f"Parse Error: {str(e)}"
+                error_info="AI provider failure"
             )

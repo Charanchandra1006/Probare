@@ -223,34 +223,35 @@ export const ErrorDetailWorkspace: React.FC = () => {
   );
   const [aiRcaLoading, setAiRcaLoading] = useState(false);
 
+  const eventRca = event?.rca;
+  const eventRootCause = event?.rootCause;
   React.useEffect(() => {
-    if (!event) return;
-    if (event.rca?.fiveWhys && event.rca.fiveWhys.length > 0) {
+    if (eventRca?.fiveWhys && eventRca.fiveWhys.length > 0) {
       setWhys(
-        event.rca.fiveWhys.map((w: any) =>
+        eventRca.fiveWhys.map((w: any) =>
           typeof w === "string" ? w : w.answer || w.question || "",
         ),
       );
     } else {
       setWhys(["", "", "", "", ""]);
     }
-    if (event.rca?.fishboneCategory) {
-      setSelectedFishbone(event.rca.fishboneCategory as FishboneCategory);
+    if (eventRca?.fishboneCategory) {
+      setSelectedFishbone(eventRca.fishboneCategory as FishboneCategory);
     }
-    if (event.rca?.primaryCategory || event.rootCause) {
+    if (eventRca?.primaryCategory || eventRootCause) {
       setPrimaryCause(
-        event.rca?.primaryCategory || event.rootCause || "Process Gap",
+        eventRca?.primaryCategory || eventRootCause || "Process Gap",
       );
     }
     setContributingFactorsText(
-      (event.rca?.contributingFactors || []).join("\n"),
+      (eventRca?.contributingFactors || []).join("\n"),
     );
-    setPreventativeMeasure(event.rca?.preventativeMeasure || "");
-    if (event.rca?.recurrenceRisk) {
-      const n = Number(event.rca.recurrenceRisk);
+    setPreventativeMeasure(eventRca?.preventativeMeasure || "");
+    if (eventRca?.recurrenceRisk) {
+      const n = Number(eventRca.recurrenceRisk);
       if (!Number.isNaN(n)) setRcaRecurrence(n);
     }
-  }, [event?.id, event?.rca]);
+  }, [event?.id, eventRca, eventRootCause]);
 
   // New CAPA Form state
   const [isAddingCapa, setIsAddingCapa] = useState(false);

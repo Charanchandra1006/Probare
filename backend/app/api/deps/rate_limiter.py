@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import math
 import time
@@ -37,16 +38,29 @@ class RateLimitResult:
 
 
 def get_client_ip(request: Request) -> str:
-    if getattr(settings, "TRUSTED_PROXY_HEADERS", True):
-        real_ip = request.headers.get("x-real-ip")
-        if real_ip and real_ip.strip():
-            return real_ip.strip()
-        forwarded = request.headers.get("x-forwarded-for")
-        if forwarded:
-            first_ip = forwarded.split(",")[0].strip()
-            if first_ip:
-                return first_ip
-    return request.client.host if request.client else "unknown"
+    from ipaddress import ip_address
+
+    peer = request.client.host if request.client else "unknown"
+    if not settings.TRUSTED_PROXY_HEADERS or peer not in settings.TRUSTED_PROXY_IPS:
+        return peer
+    # ASGI may preserve repeated headers as separate fields. Always inspect the
+    # proxy-appended right edge, never the first client-supplied header alone.
+    headers = request.headers
+    fields = (headers.getlist("x-forwarded-for") if hasattr(headers, "getlist")
+              else [headers.get("x-forwarded-for", "")])
+    chain = ",".join(fields).split(",", 16)
+    if len(chain) > 16:
+        return peer
+    try:
+        for value in reversed(chain):
+            if peer not in settings.TRUSTED_PROXY_IPS:
+                break
+            if "%" in value:
+                return request.client.host
+            peer = str(ip_address(value.strip()))
+    except ValueError:
+        return request.client.host
+    return peer
 
 
 def get_client_identifier(request: Request) -> str:
@@ -58,7 +72,10 @@ def get_client_identifier(request: Request) -> str:
     if auth_header.lower().startswith("bearer ") and len(auth_header) > 16:
         token_digest = hashlib.sha256(auth_header[7:].strip().encode("utf-8")).hexdigest()[:16]
         return f"tok:{token_digest}"
-    return f"ip:{get_client_ip(request)}"
+    peer = get_client_ip(request)
+    if settings.is_production:
+        peer = hashlib.sha256(peer.encode()).hexdigest()
+    return f"ip:{peer}"
 
 
 def rate_limit_headers(result: RateLimitResult, policy_name: str = "") -> Dict[str, str]:
@@ -77,7 +94,7 @@ def rate_limit_headers(result: RateLimitResult, policy_name: str = "") -> Dict[s
 class RateLimiter:
     """
     Distributed rate limiter backed by atomic Redis Lua script (via FastAPILimiter.redis),
-    with a bounded in-process sliding-window fallback when Redis is unavailable.
+    with a bounded development-only fallback. Production fails closed on Redis faults.
     Bypassed automatically when APPLICATION_ENV == 'testing' or RATE_LIMIT_ENABLED is False.
     """
 
@@ -90,13 +107,13 @@ class RateLimiter:
 
     @classmethod
     def _prune_local_buckets(cls, now: float) -> None:
-        if len(cls._local_buckets) <= _MAX_LOCAL_KEYS:
+        if len(cls._local_buckets) < _MAX_LOCAL_KEYS:
             return
         stale_keys = [k for k, dq in cls._local_buckets.items() if not dq or dq[-1] <= now - 300]
         for k in stale_keys:
             cls._local_buckets.pop(k, None)
         # If still oversized, evict oldest entries
-        while len(cls._local_buckets) > _MAX_LOCAL_KEYS:
+        while len(cls._local_buckets) >= _MAX_LOCAL_KEYS:
             oldest_key = next(iter(cls._local_buckets))
             cls._local_buckets.pop(oldest_key, None)
 
@@ -104,7 +121,8 @@ class RateLimiter:
     def _check_local(cls, key: str, times: int, seconds: int) -> RateLimitResult:
         now = time.monotonic()
         cutoff = now - seconds
-        cls._prune_local_buckets(now)
+        if key not in cls._local_buckets:
+            cls._prune_local_buckets(now)
         bucket = cls._local_buckets[key]
         while bucket and bucket[0] <= cutoff:
             bucket.popleft()
@@ -141,7 +159,7 @@ class RateLimiter:
         if redis_client is not None:
             try:
                 window_ms = seconds * 1000
-                raw_res = await redis_client.eval(_REDIS_RATE_LIMIT_LUA, 1, key, window_ms)
+                raw_res = await asyncio.wait_for(redis_client.eval(_REDIS_RATE_LIMIT_LUA, 1, key, window_ms), 2)
                 count = int(raw_res[0])
                 pttl_ms = int(raw_res[1])
                 reset_s = max(1, int(math.ceil(pttl_ms / 1000.0)))
@@ -157,10 +175,12 @@ class RateLimiter:
                 # Fall through cleanly to bounded local sliding window
                 pass
 
+        if settings.is_production:
+            raise HTTPException(503, "Traffic control unavailable", headers={"Retry-After": "5"})
         return cls._check_local(key, times, seconds)
 
     def _client_key(self, request: Request) -> str:
-        route_path = request.scope.get("path", request.url.path)
+        route_path = getattr(request.scope.get("route"), "path", "unknown")
         caller = get_client_identifier(request)
         return f"qems:rl:{self.key_prefix}:{route_path}:{caller}"
 
@@ -176,6 +196,6 @@ class RateLimiter:
         if not result.allowed:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=f"Rate limit exceeded: max {self.times} requests per {self.seconds}s.",
+                detail="Rate limit exceeded",
                 headers=rate_limit_headers(result, self.key_prefix),
             )

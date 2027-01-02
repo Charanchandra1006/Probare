@@ -1,4 +1,6 @@
 import re
+import hashlib
+from fastapi import HTTPException
 from typing import Tuple
 
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -8,6 +10,7 @@ from starlette.responses import JSONResponse
 from app.api.deps.rate_limiter import (
     RateLimiter,
     get_client_identifier,
+    get_client_ip,
     rate_limit_headers,
 )
 from app.core.config import settings
@@ -63,7 +66,20 @@ class GlobalRateLimitMiddleware(BaseHTTPMiddleware):
         caller = get_client_identifier(request)
         key = f"qems:rl:mw:{policy_name}:{caller}"
 
-        result = await RateLimiter.check(key, limit, window_s)
+        try:
+            if settings.is_production:
+                # A fabricated bearer token cannot bypass the coarse peer ceiling.
+                peer = hashlib.sha256(get_client_ip(request).encode()).hexdigest()
+                result = await RateLimiter.check("qems:rl:peer:" + peer, settings.RATE_LIMIT_GLOBAL_PER_MINUTE, 60)
+                if not result.allowed:
+                    return JSONResponse({"error": {"code": "RATE_LIMIT_EXCEEDED",
+                                                   "request_id": request.state.request_id}},
+                                        status_code=429, headers=rate_limit_headers(result, "peer"))
+            result = await RateLimiter.check(key, limit, window_s)
+        except HTTPException as exc:
+            return JSONResponse({"error": {"code": "TRAFFIC_CONTROL_UNAVAILABLE",
+                                           "request_id": request.state.request_id}},
+                                status_code=503, headers=exc.headers)
         headers = rate_limit_headers(result, policy_name)
 
         if not result.allowed:
@@ -82,6 +98,9 @@ class GlobalRateLimitMiddleware(BaseHTTPMiddleware):
             )
 
         response = await call_next(request)
+        # Actor or endpoint quotas are authoritative on denial, even after token rotation.
+        if response.status_code == 429:
+            return response
         for header_name, header_val in headers.items():
             response.headers[header_name] = header_val
         return response

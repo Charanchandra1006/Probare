@@ -253,7 +253,7 @@ class Results:
             self.failures.append((report.nodeid, "collection", "error"))
 
 
-def child(lab, job, name, size, chunks):
+def child(lab, job, name, size, chunks, *, release_job=None):
     work = Path(lab["work"]).resolve()
     require(work.parent == LAB.resolve() and work.name.startswith("run-") and
             Path.cwd().samefile(work / "backend") and not Path(".env").exists(), "unsafe directory")
@@ -288,7 +288,10 @@ def child(lab, job, name, size, chunks):
     if job == "prior":
         command.upgrade(config, PRIOR)
         asyncio.run(verify(lab, name, PRIOR))
-    command.upgrade(config, "head")
+    if release_job is None:
+        command.upgrade(config, "head")
+    else:
+        release_job(dsn)
     asyncio.run(verify(lab, name, HEAD, job == "prior"))
     if job == "sample":
         from fixtures import measure

@@ -18,6 +18,10 @@ services:
         value: clerk
       - key: AI_PROVIDER
         value: gemini
+      - key: MS_GRAPH_PROVIDER
+        sync: false
+      - key: STORAGE_PROVIDER
+        sync: false
       - key: WEB_CONCURRENCY
         value: "2"
       - key: RATE_LIMIT_ENABLED
@@ -43,7 +47,7 @@ services:
       - key: LONG_REQUEST_TIMEOUT_SECONDS
         value: "120"
       - key: TRUSTED_PROXY_HEADERS
-        value: "true"
+        value: "false"
       - key: ENABLE_GZIP_COMPRESSION
         value: "true"
       - key: DB_POOL_SIZE
@@ -61,7 +65,20 @@ services:
           type: redis
           name: probare-redis
           property: connectionString
-      # Configure secrets in Render Dashboard:
+      # Release job runs python -m app.release separately before rollout.
+      - key: MICROSOFT_CLIENT_ID
+        sync: false
+      - key: MICROSOFT_CLIENT_SECRET
+        sync: false
+      - key: MICROSOFT_TENANT_ID
+        sync: false
+      - key: FRONTEND_APP_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: CLERK_AUTHORIZED_PARTIES
+        sync: false
+
       - key: DATABASE_URL
         sync: false
       - key: CLERK_ISSUER_URL
@@ -71,6 +88,9 @@ services:
       - key: CLERK_SECRET_KEY
         sync: false
       - key: AI_API_KEY
+        sync: false
+      # Supply only the selected provider's credentials.
+      - key: STORAGE_BUCKET
         sync: false
       - key: SUPABASE_URL
         sync: false

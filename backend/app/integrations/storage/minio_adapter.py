@@ -25,7 +25,7 @@ class MinIOStorageAdapter(StorageAdapter):
         except client.exceptions.ClientError as e:
             error_code = int(e.response['Error']['Code'])
             if error_code == 404:
-                logger.info(f"Bucket {self.bucket} not found. Creating...")
+                logger.info("storage_operation")
                 await client.create_bucket(Bucket=self.bucket)
             else:
                 raise
@@ -47,7 +47,7 @@ class MinIOStorageAdapter(StorageAdapter):
             if metadata:
                 extra_args['Metadata'] = metadata
                 
-            logger.debug(f"Uploading object {object_name} to bucket {self.bucket}")
+            logger.debug("storage_operation")
             await s3.upload_fileobj(
                 Fileobj=file_obj,
                 Bucket=self.bucket,
@@ -58,7 +58,7 @@ class MinIOStorageAdapter(StorageAdapter):
 
     async def delete_file(self, object_name: str) -> bool:
         async with self._get_client() as s3:
-            logger.debug(f"Deleting object {object_name} from bucket {self.bucket}")
+            logger.debug("storage_operation")
             await s3.delete_object(
                 Bucket=self.bucket,
                 Key=object_name

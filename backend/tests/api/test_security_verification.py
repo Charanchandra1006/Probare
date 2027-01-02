@@ -229,7 +229,7 @@ async def test_jwt_security(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_error_information_leak(security_data):
+async def test_error_information_leak(security_data, distributed_limits):
     """
     Verify that 500 errors do not leak stack traces or internals.
     """

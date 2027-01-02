@@ -158,10 +158,100 @@ def configure_client():
     harness.SELECT["client"] = "test_client_scope"
 
 
+def configure_platform():
+    configure_client()
+    harness.BASE = "0ce92515d55b29ecb2c0286cbec5a2b65d50a81f"
+    harness.TEST = "backend/tests/unit/test_platform.py"
+    harness.SELECT["platform"] = "test_platform"
+
+
+async def runtime_role(private, name, dsn):
+    import secrets
+    from sqlalchemy.engine import make_url
+    password = secrets.token_hex(24)
+    owner = await harness.lab.connect(private, name, owner=True)
+    try:
+        await owner.execute("CREATE ROLE probe_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '"
+                            + password + "'")
+        await owner.execute("GRANT SELECT ON alembic_version TO probe_runtime")
+    finally:
+        await owner.close()
+    return make_url(dsn).set(username="probe_runtime", password=password).render_as_string(hide_password=False)
+
+
+async def production_probe():
+    """Fresh app import with the same production configuration as the migration harness."""
+    from unittest.mock import AsyncMock, patch
+    import httpx
+    from sqlalchemy import text
+    from sqlalchemy.engine import make_url
+    from urllib.parse import urlsplit
+
+    db = make_url(os.environ["DATABASE_URL"])
+    cache = urlsplit(os.environ["REDIS_URL"])
+    require = harness.require
+    require(db.host == cache.hostname == harness.lab.HOST and db.username == "probe_runtime"
+            and db.database.startswith("p0_") and os.environ["APPLICATION_ENV"] == "production"
+            and "MIGRATION_DATABASE_URL" not in os.environ, "unexpected runtime")
+    harness.lab.network_guard({db.port, cache.port})
+    sys.path.insert(0, str(Path.cwd()))
+    from app.main import app, lifespan
+    from app.core.database import engine
+    from app.core.config import settings
+    require(engine.url == db and settings.is_production, "runtime mismatch")
+    async with engine.connect() as connection:
+        require(await connection.scalar(text(
+            "SELECT current_user = 'probe_runtime' AND NOT has_schema_privilege('public','CREATE') "
+            "AND NOT has_table_privilege('alembic_version','UPDATE')")), "privileged runtime")
+    origin = "https://client.invalid"
+    headers = {"Origin": origin, "Access-Control-Request-Method": "POST",
+               "Access-Control-Request-Headers": "Authorization, Idempotency-Key"}
+    with patch("app.main.setup_scheduler"), patch("app.main.shutdown_scheduler"):
+        async with lifespan(app), httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                                    base_url="http://test") as client:
+            good = await client.options("/api/v1/auth/me", headers=headers)
+            require(good.status_code == 200 and good.headers.get("access-control-allow-origin") == origin, "cors")
+            for denied in ("http://localhost:5173", "http://127.0.0.1:54321", "https://other.invalid"):
+                bad = await client.options("/api/v1/auth/me", headers=dict(headers, Origin=denied))
+                require(bad.status_code == 400 and "access-control-allow-origin" not in bad.headers, "cors denied")
+            storage = httpx.Response(200, request=httpx.Request("GET", "https://bucket.invalid"),
+                                     json={"public": False})
+            with patch.object(httpx.AsyncClient, "get", AsyncMock(return_value=storage)):
+                ready = await client.request("GET", "/health/ready", headers={"Origin": origin})
+                require(ready.status_code == 200 and ready.json()["checks"] ==
+                        dict(database="ok", redis="ok", storage="ok"), "readiness")
+    await engine.dispose()
+
+
+def release_job(dsn, private, name):
+    """Use only the DSN verified by baseline.child in its disposable lab."""
+    env = dict(os.environ)
+    harness.require(env.pop("DATABASE_URL") == dsn == env.pop("TEST_DATABASE_URL"), "unexpected release target")
+    env.update(APPLICATION_ENV="production", MIGRATION_DATABASE_URL=dsn, AI_PROVIDER="gemini",
+               AI_API_KEY="fixture", AUTH_PROVIDER="clerk", MS_GRAPH_PROVIDER="graph",
+               MICROSOFT_CLIENT_ID="11111111-1111-4111-8111-111111111111",
+               MICROSOFT_TENANT_ID="22222222-2222-4222-8222-222222222222",
+               MICROSOFT_CLIENT_SECRET="fixture", STORAGE_PROVIDER="supabase",
+               SUPABASE_URL="https://bucket.invalid", SUPABASE_SERVICE_ROLE_KEY="fixture",
+               CLERK_ISSUER_URL="https://issuer.invalid", FRONTEND_APP_URL="https://client.invalid",
+               CORS_ORIGINS='["https://client.invalid"]', CLERK_AUTHORIZED_PARTIES='["https://client.invalid"]')
+    subprocess.run([sys.executable, "-m", "app.release"], env=env, capture_output=True, check=True, timeout=90)
+    del env["MIGRATION_DATABASE_URL"]
+    env["DATABASE_URL"] = asyncio.run(runtime_role(private, name, dsn))
+    subprocess.run([sys.executable, "-I", __file__, "--production-probe"], env=env,
+                   capture_output=True, check=True, timeout=60)
+
+
 def migration():
     try:
         with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
-            output = harness.lab.child(*json.load(sys.stdin))
+            args = json.load(sys.stdin)
+            def release(dsn):
+                release_job(dsn, args[0], args[2])
+            platform = "--platform" in sys.argv
+            output = harness.lab.child(*args, release_job=release if platform else None)
+            if platform:
+                output["restricted_production_boot"] = True
         print(json.dumps(output))
         return 0
     except Exception as exc:
@@ -175,12 +265,12 @@ def snapshot(work, base, selection):
     (work / matrix).parent.mkdir(parents=True, exist_ok=True)
     (work / matrix).write_bytes((harness.ROOT / matrix).read_bytes())
     if base:
-        if harness.TEST.endswith(("test_identity.py", "test_derived_data.py", "test_graph_inbox.py", "test_client_scope.py")):
+        if harness.TEST.endswith(("test_identity.py", "test_derived_data.py", "test_graph_inbox.py", "test_client_scope.py", "test_platform.py")):
             harness.require(selection == "suite", "use --base only for the pinned suite")
             (work / matrix).write_bytes(harness.git("show", harness.BASE + ":" + matrix.as_posix()))
         return original(work, base, selection)
     extras = set(harness.git("ls-files", "-o", "--exclude-standard", "--", *harness.PATHS).decode().splitlines())
-    harness.require(extras <= {harness.TEST, "backend/app/services/graph_inbox.py", "backend/alembic/versions/m3a4b5c6d7e8_graph.py", "backend/app/services/access_policy.py",
+    harness.require(extras <= {harness.TEST, *({"backend/app/release.py"} if harness.TEST.endswith("test_platform.py") else set()), "backend/app/services/graph_inbox.py", "backend/alembic/versions/m3a4b5c6d7e8_graph.py", "backend/app/services/access_policy.py",
                                "backend/alembic/versions/l2a3b4c5d6e7_derived.py",
                                "backend/app/services/identity.py", "backend/app/services/tokens.py",
                                "backend/alembic/versions/k1f2a3b4c5d6_identity.py"}, "review extra sources")
@@ -210,6 +300,8 @@ def main():
         configure_graph("--base" in sys.argv)
     if "--derived" in sys.argv:
         configure_derived("--base" in sys.argv)
+    if "--platform" in sys.argv:
+        configure_platform()
     parser = argparse.ArgumentParser()
     parser.add_argument("selection", choices=[*harness.SELECT, "fresh", "prior"])
     parser.add_argument("--base", action="store_true")
@@ -217,12 +309,15 @@ def main():
     mode.add_argument("--identity", action="store_true")
     mode.add_argument("--derived", action="store_true")
     mode.add_argument("--graph", action="store_true")
+    mode.add_argument("--platform", action="store_true")
     mode.add_argument("--client", action="store_true")
     args = parser.parse_args()
     lab = harness.lab
     venv = ".venv/phase1b-identity" if args.identity else ".venv/phase1b"
-    if args.graph or args.client:
+    if args.graph or args.client or args.platform:
         venv = ".venv/phase1b-graph"
+    if args.platform and Path(sys.prefix) == lab.ROOT / ".venv/phase2a-clean":
+        venv = ".venv/phase2a-clean"
     if args.derived:
         venv = ".venv/phase1b-derived"
     harness.require(os.name == "nt" and Path(sys.prefix) == lab.ROOT / venv
@@ -240,9 +335,9 @@ def main():
                 script, payload = lab.__file__, [private, job, db, 0, 0]
             start = time.perf_counter()
             worker = [script, "--worker"]
-            if args.identity or args.derived or args.graph or args.client:
+            if args.identity or args.derived or args.graph or args.client or args.platform:
                 worker = [__file__, "--worker" if job == "suite" else "--migration",
-                          "--client" if args.client else "--graph" if args.graph else "--derived" if args.derived else "--identity"]
+                          "--platform" if args.platform else "--client" if args.client else "--graph" if args.graph else "--derived" if args.derived else "--identity"]
                 if args.base:
                     worker.append("--base")
             result = subprocess.run([sys.executable, "-I", *worker],
@@ -253,6 +348,9 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--production-probe"]:
+        asyncio.run(production_probe())
+        sys.exit(0)
     if sys.argv[1:2] in (["--worker"], ["--migration"]):
         if "--identity" in sys.argv:
             configure_identity("--base" in sys.argv)
@@ -262,5 +360,7 @@ if __name__ == "__main__":
             configure_graph("--base" in sys.argv)
         if "--derived" in sys.argv:
             configure_derived("--base" in sys.argv)
+        if "--platform" in sys.argv:
+            configure_platform()
         sys.exit(harness.worker() if sys.argv[1] == "--worker" else migration())
     sys.exit(main())

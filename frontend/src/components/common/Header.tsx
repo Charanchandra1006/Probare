@@ -108,7 +108,7 @@ export const Header: React.FC = () => {
           title="Probare Command Center"
         >
           <div className="w-9 h-9 flex items-center justify-center transition drop-shadow-sm group-hover:scale-105">
-            <svg width="100%" height="100%" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <svg aria-hidden="true" width="100%" height="100%" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
               <defs>
                 <linearGradient id="tealGrad" x1="0%" y1="0%" x2="100%" y2="100%">
                   <stop offset="0%" stopColor="#14b8a6" />

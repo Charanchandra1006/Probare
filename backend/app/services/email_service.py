@@ -210,7 +210,7 @@ class EmailService:
                 },
             )
             if resp.status_code >= 400:
-                detail = f"Resend API rejected email ({resp.status_code}): {resp.text[:300]}"
+                detail = f"Resend API rejected email ({resp.status_code})"
                 logger.error(detail)
                 return False, detail
             return True, None
@@ -267,7 +267,7 @@ class EmailService:
         clean_to = (to_email or "").strip()
         if not is_deliverable_email(clean_to):
             reason = f"Non-deliverable or synthetic email address: '{clean_to}'"
-            logger.info(f"Skipping email delivery: {reason}")
+            logger.info("delivery_event")
             return False, "skipped_synthetic_email", reason
 
         errors: list[str] = []
@@ -281,13 +281,13 @@ class EmailService:
                     text_body=text_body or subject,
                 )
                 if ok:
-                    logger.info(f"Email delivered via Resend to {clean_to}.")
+                    logger.info("delivery_event")
                     return True, "resend", None
                 if err:
                     errors.append(err)
             except Exception as exc:
-                err = f"Resend delivery error: {exc}"
-                logger.error(f"Resend delivery error for {clean_to}: {exc}")
+                err = "Resend delivery error"
+                logger.error("dependency_unavailable")
                 errors.append(err)
 
         smtp_user = (settings.SMTP_USER or "").strip()
@@ -303,11 +303,11 @@ class EmailService:
                     text_body=text_body or subject,
                 )
                 if sent:
-                    logger.info(f"Email delivered via SMTP ({smtp_host}) to {clean_to}.")
+                    logger.info("delivery_event")
                     return True, "smtp", None
             except Exception as exc:
-                err = f"SMTP delivery error: {exc}"
-                logger.error(f"SMTP delivery error for {clean_to}: {exc}")
+                err = "SMTP delivery error"
+                logger.error("dependency_unavailable")
                 errors.append(err)
 
         if settings.MS_GRAPH_PROVIDER.lower() != "mock":
@@ -321,12 +321,12 @@ class EmailService:
                     body=html_body,
                     is_html=True,
                 ):
-                    logger.info(f"Email delivered via MS Graph to {clean_to}.")
+                    logger.info("delivery_event")
                     return True, "ms_graph", None
                 errors.append("MS Graph returned False")
             except Exception as exc:
-                err = f"MS Graph email error: {exc}"
-                logger.error(f"MS Graph email error for {clean_to}: {exc}")
+                err = "MS Graph email error"
+                logger.error("dependency_unavailable")
                 errors.append(err)
 
         if errors:

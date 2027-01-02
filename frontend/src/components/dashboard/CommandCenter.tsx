@@ -211,7 +211,7 @@ export const CommandCenter: React.FC = () => {
       case "EFFECTIVENESS":
         return effectivenessReviews;
       case "ALL":
-      default:
+      default: {
         // Priority sorted attention list
         const newlyLogged = events.filter((e) => e.status === "Logged");
         const combined = [
@@ -230,6 +230,7 @@ export const CommandCenter: React.FC = () => {
           seen.add(item.id);
           return true;
         });
+      }
     }
   };
 

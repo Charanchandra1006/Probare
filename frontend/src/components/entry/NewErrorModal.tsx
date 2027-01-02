@@ -84,32 +84,20 @@ export const NewErrorModal: React.FC = () => {
   const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
-  // Sync defaults once taxonomy/projectUsers load asynchronously
+  // Apply asynchronously loaded defaults without replacing an edited field.
+  const firstEmployee = projectUsers?.[0]?.id;
+  const firstTeam = teamsList[0];
+  const firstProcess = processKeys[0];
+  const firstSop = (availableSops[0] as any)?.id;
+  const firstType = errorTypesList[0];
   useEffect(() => {
-    if (
-      (!employee ||
-        employee === "Unassigned" ||
-        employee === "No users found") &&
-      projectUsers?.length > 0
-    ) {
-      setEmployee(projectUsers[0].id);
-    }
-    if (!team && teamsList.length > 0) {
-      setTeam(teamsList[0]);
-    }
-    if (!processArea && processKeys.length > 0) {
-      setProcessArea(processKeys[0]);
-    }
-    if ((!sopId || sopId === "SOP-GEN-001") && availableSops.length > 0) {
-      setSopId((availableSops[0] as any).id);
-    }
-    if (
-      (!errorType || errorType === "Unclassified") &&
-      errorTypesList.length > 0
-    ) {
-      setErrorType(errorTypesList[0]);
-    }
-  }, [projectUsers, taxonomy]);
+    if (firstEmployee) setEmployee(value =>
+      !value || value === "Unassigned" || value === "No users found" ? firstEmployee : value);
+    if (firstTeam) setTeam(value => value || firstTeam);
+    if (firstProcess) setProcessArea(value => value || firstProcess);
+    if (firstSop) setSopId((value: string) => !value || value === "SOP-GEN-001" ? firstSop : value);
+    if (firstType) setErrorType((value: string) => !value || value === "Unclassified" ? firstType : value);
+  }, [firstEmployee, firstTeam, firstProcess, firstSop, firstType]);
 
   // Calculate severity dynamically
   const calculateSeverity = (): Severity => {

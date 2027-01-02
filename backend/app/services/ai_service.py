@@ -42,7 +42,7 @@ class AIService:
         elif provider_name == "gemini":
             return GeminiProvider()
         else:
-            raise HTTPException(status_code=500, detail=f"Unsupported AI Provider: {provider_name}")
+            raise HTTPException(status_code=500, detail="Unsupported AI provider")
 
     async def _queue_analysis(self, request: AIAnalysisRequest, idempotency_key: str, user_id: str) -> AIAnalysisRun:
         run_id = str(uuid.uuid4())
@@ -136,9 +136,9 @@ class AIService:
             # We don't wrap this in self.db transaction. 
             result = await provider.analyze(request)
         except Exception as e:
-            logger.error(f"AI Provider threw unhandled exception: {e}")
+            logger.error("ai_unavailable")
             run.status = "FAILED"
-            run.error_info = str(e)
+            run.error_info = "AI provider failure"
             run.completed_at = datetime.now(timezone.utc)
             
             # Re-open transaction to save failure state
@@ -162,7 +162,10 @@ class AIService:
         # (SQLAlchemy AsyncSession handles rolling back implicit transactions if needed, but since we committed, it's clean).
         if result.error_info:
             run.status = "FAILED"
-            run.error_info = result.error_info
+            run.error_info = (result.error_info if result.error_info in {
+                "Provider failed to return valid JSON schema", "Mock provider simulated failure",
+                "OFFLINE: Cannot reach AI provider. Working offline.",
+            } else "AI provider failure")
             run.completed_at = datetime.now(timezone.utc)
             self.db.add(run)
             await self.timeline_service.record_event(
@@ -171,11 +174,11 @@ class AIService:
                 project_id=request.project_id,
                 tenant_id=request.tenant_id,
                 event_type="AI_ANALYSIS_FAILED",
-                description=f"AI Analysis failed: {result.error_info}",
+                description="AI Analysis failed",
                 actor_id=user_id
             )
             await self.db.commit()
-            raise HTTPException(status_code=500, detail=f"AI Analysis returned an error: {result.error_info}")
+            raise HTTPException(status_code=500, detail="AI Analysis returned an error")
             
         run.status = "COMPLETED"
         run.completed_at = datetime.now(timezone.utc)

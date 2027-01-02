@@ -60,10 +60,10 @@ async def run_with_lock(lock_key: str, job_func, ttl_seconds: int = 55):
         # Try to acquire lock
         acquired = await redis.set(lock_key, worker_id, nx=True, ex=ttl_seconds)
         if not acquired:
-            logger.debug(f"Could not acquire lock for {lock_key}. Another replica is processing.")
+            logger.debug("scheduler_event")
             return
 
-        logger.debug(f"Acquired lock for {lock_key}.")
+        logger.debug("scheduler_event")
         
         # Lease renewal task
         async def lease_renewer():
@@ -80,14 +80,14 @@ async def run_with_lock(lock_key: str, job_func, ttl_seconds: int = 55):
                     """
                     renewed = await redis.eval(RENEW_SCRIPT, 1, lock_key, worker_id, ttl_seconds)
                     if renewed == 1:
-                        logger.debug(f"Renewed lease for {lock_key}.")
+                        logger.debug("scheduler_event")
                     else:
-                        logger.warning(f"Failed to renew lease for {lock_key}. Lock lost.")
+                        logger.warning("scheduler_failed")
                         break
             except asyncio.CancelledError:
                 pass
             except Exception as e:
-                logger.error(f"Lease renewer error for {lock_key}: {e}")
+                logger.error("scheduler_failed")
 
         renewer_task = asyncio.create_task(lease_renewer())
         
@@ -103,12 +103,12 @@ async def run_with_lock(lock_key: str, job_func, ttl_seconds: int = 55):
             # Atomic ownership-safe release via Lua script
             result = await redis.eval(RELEASE_SCRIPT, 1, lock_key, worker_id)
             if result == 1:
-                logger.debug(f"Successfully released lock for {lock_key}.")
+                logger.debug("scheduler_event")
             else:
-                logger.debug(f"Lock {lock_key} was already expired or owned by another worker.")
+                logger.debug("scheduler_event")
             
     except Exception as e:
-        logger.error(f"Error in lock wrapper for {lock_key}: {e}")
+        logger.error("scheduler_failed")
     finally:
         if redis:
             await redis.aclose()
@@ -126,7 +126,7 @@ async def run_sla_job():
                 await session.commit()
             except Exception as e:
                 await session.rollback()
-                logger.error(f"SLA Job failed: {e}")
+                logger.error("scheduler_failed")
                 
     await run_with_lock("qems:scheduler:sla", _sla_inner, ttl_seconds=settings.SLA_CHECK_INTERVAL_SECONDS - 5)
 
@@ -138,7 +138,7 @@ async def run_outbox_job():
                 await session.commit()
             except Exception as e:
                 await session.rollback()
-                logger.error(f"Outbox Job failed: {e}")
+                logger.error("scheduler_failed")
                 
     await run_with_lock("qems:scheduler:outbox", _outbox_inner, ttl_seconds=settings.SLA_CHECK_INTERVAL_SECONDS - 5)
 
@@ -162,7 +162,7 @@ async def run_notification_delivery_job():
                 await session.commit()
             except Exception as e:
                 await session.rollback()
-                logger.error(f"Notification delivery job failed: {e}")
+                logger.error("scheduler_failed")
 
     await run_with_lock("qems:scheduler:notifications", _notif_inner, ttl_seconds=settings.SLA_CHECK_INTERVAL_SECONDS - 5)
 
@@ -176,7 +176,7 @@ def setup_scheduler():
     scheduler.add_job(run_notification_delivery_job, 'interval', seconds=interval, id='notification_delivery_job', replace_existing=True)
     
     scheduler.start()
-    logger.info(f"Scheduler started with {interval}s interval.")
+    logger.info("scheduler_event")
 
 def shutdown_scheduler():
     scheduler.shutdown()

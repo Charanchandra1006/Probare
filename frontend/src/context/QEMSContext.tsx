@@ -95,14 +95,6 @@ function ProjectProvider({ children, ...workspace }: React.PropsWithChildren<Wor
     if (role !== currentRole) addToast({ type: 'warning', title: 'Role not assigned to this project' });
   };
 
-  useEffect(() => {
-    const handleApiToast = (e: Event) => {
-      if (current()) addToast((e as CustomEvent).detail);
-    };
-    window.addEventListener('probare:toast', handleApiToast);
-    return () => window.removeEventListener('probare:toast', handleApiToast);
-  }, [current]);
-
   // Data fetching
   const { data: events = [] } = useQuery({
     queryKey: [...scopeKey, 'events', currentRole, activeProjectId],
@@ -189,9 +181,9 @@ function ProjectProvider({ children, ...workspace }: React.PropsWithChildren<Wor
   useEffect(() => {
     const allowedIds = allowedRoleNavItems.map((item) => item.id);
     if (allowedIds.length > 0 && !allowedIds.includes(activeSection)) {
-      setActiveSection(allowedIds[0]);
+      if (current()) navigate(allowedIds[0]);
     }
-  }, [currentRole, activeSection, allowedRoleNavItems]);
+  }, [current, activeSection, allowedRoleNavItems]);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
 
   // Modals & UI state
@@ -220,15 +212,23 @@ function ProjectProvider({ children, ...workspace }: React.PropsWithChildren<Wor
     return (sessionData.permissions as string[]).includes(permission as string);
   };
 
-  const addToast = (toast: Omit<ToastMessage, 'id'>) => {
+  const addToast = React.useCallback((toast: Omit<ToastMessage, 'id'>) => {
     if (!current()) return;
     const id = `toast-${Date.now()}`;
     const normalized: ToastMessage = { id, type: toast.type || 'info', title: toast.title || 'Notification', description: toast.description || toast.message || '' };
     setToasts(prev => [...prev.slice(-4), normalized]);
     if (window.qems?.notifications) window.qems.notifications.show('Probare', 'Check your workspace for updates.');
-    setTimeout(() => removeToast(id), 4500);
-  };
+    setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 4500);
+  }, [current]);
   const removeToast = (id: string) => setToasts(prev => prev.filter(t => t.id !== id));
+
+  useEffect(() => {
+    const handleApiToast = (e: Event) => {
+      if (current()) addToast((e as CustomEvent).detail);
+    };
+    window.addEventListener('probare:toast', handleApiToast);
+    return () => window.removeEventListener('probare:toast', handleApiToast);
+  }, [current, addToast]);
 
   const extractErrMsg = (err: any) => {
     const detail = err?.response?.data?.detail;

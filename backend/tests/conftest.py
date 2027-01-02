@@ -1,4 +1,5 @@
 import pytest
+import pytest_asyncio
 import asyncio
 import os
 
@@ -36,22 +37,16 @@ async def setup_test_db():
     alembic_cfg = Config("alembic.ini")
     alembic_cfg.set_main_option("sqlalchemy.url", TEST_DATABASE_URL)
     
-    # Run migrations in a separate thread because alembic is synchronous
-    def run_upgrade():
-        try:
-            command.downgrade(alembic_cfg, "base")
-        except Exception:
-            pass
-        command.upgrade(alembic_cfg, "head")
-        
-    await asyncio.to_thread(run_upgrade)
-    
+    # Both harnesses provision a new database. Never downgrade a caller-supplied target.
+    if os.environ.get("DATABASE_URL") != TEST_DATABASE_URL or os.environ.get("APPLICATION_ENV") != "testing":
+        raise RuntimeError("Expected isolated test database")
+    from sqlalchemy import text
+    async with test_engine.connect() as conn:
+        if await conn.scalar(text("SELECT count(*) FROM pg_tables WHERE schemaname='public'")):
+            raise RuntimeError("Expected empty disposable database")
+    await asyncio.to_thread(command.upgrade, alembic_cfg, "head")
     yield
-    
-    # Optionally, we could drop all tables here after tests finish.
-    # def run_downgrade():
-    #     command.downgrade(alembic_cfg, "base")
-    # await asyncio.to_thread(run_downgrade)
+
 
 test_engine = create_async_engine(TEST_DATABASE_URL, echo=False, poolclass=NullPool)
 TestSessionLocal = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
@@ -69,6 +64,19 @@ async def db_session(setup_test_db) -> AsyncSession:
     async with TestSessionLocal() as session:
         yield session
         await session.rollback()
+
+@pytest_asyncio.fixture
+async def distributed_limits(monkeypatch):
+    """ASGITransport omits lifespan. Use the guarded lab Redis."""
+    from fastapi_limiter import FastAPILimiter
+    from app.core.config import settings
+    import redis.asyncio as redis
+
+    async with redis.from_url(settings.REDIS_URL) as client:
+        await client.ping()
+        monkeypatch.setattr(FastAPILimiter, "redis", client)
+        yield
+
 
 # Override get_db in FastAPI
 async def override_get_db():

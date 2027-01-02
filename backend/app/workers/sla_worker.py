@@ -59,7 +59,7 @@ class SLAWorker:
                     }
                 )
             except Exception as e:
-                logger.error(f"Failed to emit SLA breach notification for event {event.id}: {e}")
+                logger.error("notification_failed")
 
         # Commit all changes from the cycle
         # (Session is committed by the calling scheduler job wrapper)

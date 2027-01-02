@@ -38,7 +38,7 @@ async def test_auth_me_success_dev_provider(dev_auth_setup):
     assert data["qems_tenant_id"] == dev_auth_setup.tenant_id
 
 @pytest.mark.asyncio
-async def test_auth_me_fails_in_production(dev_auth_setup):
+async def test_auth_me_fails_in_production(dev_auth_setup, distributed_limits):
     settings.AUTH_PROVIDER = "development"
     settings.APPLICATION_ENV = "production"
     

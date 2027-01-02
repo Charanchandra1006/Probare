@@ -14,7 +14,7 @@ class MockMSGraphProvider(MSGraphAdapter):
         self.sent_emails = []
 
     async def send_teams_message(self, destination: TeamsDestination, title: str, body: str, metadata: Optional[Dict[str, Any]] = None) -> bool:
-        logger.info(f"Mock MS Graph: Sent Teams Message to {destination.destination_type} - Title: {title}")
+        logger.info("mock_delivery")
         self.sent_teams_messages.append({
             "destination": destination.model_dump(),
             "title": title,
@@ -24,7 +24,7 @@ class MockMSGraphProvider(MSGraphAdapter):
         return True
 
     async def send_outlook_email(self, recipient_email: str, subject: str, body: str, is_html: bool = True) -> bool:
-        logger.info(f"Mock MS Graph: Sent Outlook Email to {recipient_email} - Subject: {subject}")
+        logger.info("mock_delivery")
         self.sent_emails.append({
             "recipient_email": recipient_email,
             "subject": subject,

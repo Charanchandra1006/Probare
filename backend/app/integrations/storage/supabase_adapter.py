@@ -67,7 +67,7 @@ class SupabaseStorageAdapter(StorageAdapter):
             return
 
         if resp.status_code in (400, 404):
-            logger.info(f"Supabase bucket '{self.bucket}' not found. Creating private bucket...")
+            logger.info("storage_unavailable")
             create_url = f"{self.supabase_url}/storage/v1/bucket"
             create_resp = await client.post(
                 create_url,
@@ -82,7 +82,7 @@ class SupabaseStorageAdapter(StorageAdapter):
                 self._verified_buckets.add(cache_key)
                 return
             logger.error(
-                f"Failed to create Supabase bucket '{self.bucket}' ({create_resp.status_code}): {create_resp.text}"
+                f"Failed to create Supabase bucket '{self.bucket}' ({create_resp.status_code})"
             )
             create_resp.raise_for_status()
 
@@ -111,10 +111,10 @@ class SupabaseStorageAdapter(StorageAdapter):
                     "x-upsert": "true",
                 }
             )
-            logger.debug(f"Uploading object {clean_name} to Supabase bucket '{self.bucket}'")
+            logger.debug("storage_operation")
             resp = await client.post(upload_url, headers=headers, content=payload)
             if resp.status_code not in (200, 201):
-                logger.error(f"Supabase upload failed ({resp.status_code}): {resp.text}")
+                logger.error("storage_unavailable")
                 resp.raise_for_status()
 
         return clean_name
@@ -124,7 +124,7 @@ class SupabaseStorageAdapter(StorageAdapter):
         delete_url = f"{self.supabase_url}/storage/v1/object/{quote(self.bucket, safe='')}"
 
         async with httpx.AsyncClient(timeout=30.0) as client:
-            logger.debug(f"Deleting object {clean_name} from Supabase bucket '{self.bucket}'")
+            logger.debug("storage_operation")
             resp = await client.request(
                 "DELETE",
                 delete_url,
@@ -132,7 +132,7 @@ class SupabaseStorageAdapter(StorageAdapter):
                 json={"prefixes": [clean_name]},
             )
             if resp.status_code not in (200, 204, 404):
-                logger.error(f"Supabase delete failed ({resp.status_code}): {resp.text}")
+                logger.error("storage_unavailable")
                 resp.raise_for_status()
 
         return True
@@ -154,7 +154,7 @@ class SupabaseStorageAdapter(StorageAdapter):
                 json={"expiresIn": int(expiration_seconds)},
             )
             if resp.status_code != 200:
-                logger.error(f"Supabase sign failed ({resp.status_code}): {resp.text}")
+                logger.error("storage_unavailable")
                 resp.raise_for_status()
             data = resp.json()
 

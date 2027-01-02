@@ -88,9 +88,22 @@ export const Administration: React.FC = () => {
   const [otherRoleUserId, setOtherRoleUserId] = useState('');
   const [roleName, setRoleName] = useState('Frontline Employee');
 
+  const loadProjects = React.useCallback(async () => {
+    try {
+      const projs = (await projectsApi.list()).filter(p =>
+        sessionData.project_roles[p.id] === 'System Administrator');
+      setProjects(projs);
+      if (projs.length > 0) {
+        setSelectedProjectId(previous => previous || projs[0].id);
+      }
+    } catch {
+      setProjects([]);
+    }
+  }, [projectsApi, sessionData.project_roles]);
+
   useEffect(() => {
     loadProjects();
-  }, []);
+  }, [loadProjects]);
 
   useEffect(() => {
     setRoleUserId('');
@@ -104,26 +117,13 @@ export const Administration: React.FC = () => {
       if (current) setRoster(undefined);
     });
     return () => { current = false; };
-  }, [selectedProjectId, rosterVersion]);
+  }, [selectedProjectId, rosterVersion, projectsApi]);
 
   const invalidateProjectCaches = () => {
     queryClient.invalidateQueries({ queryKey: [...scopeKey, 'myProjects'] });
     refreshAccess();
     queryClient.invalidateQueries({ queryKey: [...scopeKey, 'taxonomy'] });
     queryClient.invalidateQueries({ queryKey: [...scopeKey, 'projectUsers'] });
-  };
-
-  const loadProjects = async () => {
-    try {
-      const projs = (await projectsApi.list()).filter(p =>
-        sessionData.project_roles[p.id] === 'System Administrator');
-      setProjects(projs);
-      if (projs.length > 0 && !selectedProjectId) {
-        setSelectedProjectId(projs[0].id);
-      }
-    } catch {
-      setProjects([]);
-    }
   };
 
   const handleCreateProject = async (e?: React.FormEvent) => {

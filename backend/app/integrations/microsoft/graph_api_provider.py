@@ -48,7 +48,7 @@ class GraphAPIProvider(MSGraphAdapter):
                 self._token_expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
                 return self._cached_token
             except httpx.HTTPStatusError as e:
-                logger.error(f"Failed to acquire Microsoft Graph token. HTTP Status: {e.response.status_code}")
+                logger.error("graph_unavailable")
                 raise
             except httpx.RequestError as e:
                 logger.error("Network error while trying to acquire Microsoft Graph token.")
@@ -129,7 +129,7 @@ class GraphAPIProvider(MSGraphAdapter):
                 resp.raise_for_status()
                 return True
             except httpx.HTTPStatusError as e:
-                logger.error(f"Graph API HTTP Error sending Teams message: {e.response.status_code}")
+                logger.error("graph_unavailable")
                 return False
             except httpx.RequestError as e:
                 logger.error("Graph API Request Error sending Teams message.")
@@ -180,5 +180,5 @@ class GraphAPIProvider(MSGraphAdapter):
                 resp.raise_for_status()
                 return True
             except Exception as e:
-                logger.error(f"Failed to send Outlook email to {recipient_email}")
+                logger.error("graph_unavailable")
                 return False

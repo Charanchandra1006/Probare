@@ -78,7 +78,7 @@ def extract_pages_from_bytes(filename: str, data: bytes) -> List[Tuple[int, str]
     if ext not in ALLOWED_RAG_EXTENSIONS:
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported SOP document type '{ext}'. Allowed: {', '.join(sorted(ALLOWED_RAG_EXTENSIONS))}",
+            detail="Unsupported SOP document type. Allowed: CSV, DOCX, MD, PDF, TXT.",
         )
 
     if ext == ".pdf":
@@ -97,7 +97,7 @@ def extract_pages_from_bytes(filename: str, data: bytes) -> List[Tuple[int, str]
         except HTTPException:
             raise
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Could not parse PDF: {exc}")
+            raise HTTPException(status_code=400, detail="Could not parse PDF")
 
     if ext == ".docx":
         try:
@@ -122,7 +122,7 @@ def extract_pages_from_bytes(filename: str, data: bytes) -> List[Tuple[int, str]
         except HTTPException:
             raise
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Could not parse DOCX: {exc}")
+            raise HTTPException(status_code=400, detail="Could not parse DOCX")
 
     text = data.decode("utf-8", errors="replace").strip()
     if not text:
@@ -219,10 +219,10 @@ async def generate_embeddings(texts: List[str]) -> Tuple[List[List[float]], str]
         return [], "none"
 
     api_key = (settings.AI_API_KEY or "").strip()
-    if settings.AI_PROVIDER.lower() == "gemini" and api_key.startswith("AIza"):
+    if settings.AI_PROVIDER.lower() == "gemini" and api_key:
         for model_name in (DEFAULT_EMBEDDING_MODEL, FALLBACK_EMBEDDING_MODEL):
             try:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:batchEmbedContents?key={api_key}"
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:batchEmbedContents"
                 requests_payload = [
                     {
                         "model": f"models/{model_name}",
@@ -231,7 +231,7 @@ async def generate_embeddings(texts: List[str]) -> Tuple[List[List[float]], str]
                     for t in texts
                 ]
                 async with httpx.AsyncClient(timeout=25.0) as client:
-                    resp = await client.post(url, json={"requests": requests_payload})
+                    resp = await client.post(url, headers={"x-goog-api-key": api_key}, json={"requests": requests_payload})
                     if resp.status_code == 404:
                         continue
                     resp.raise_for_status()
@@ -241,7 +241,7 @@ async def generate_embeddings(texts: List[str]) -> Tuple[List[List[float]], str]
                 if len(vectors) == len(texts):
                     return vectors, model_name
             except Exception as exc:
-                logger.warning(f"Gemini embedding '{model_name}' failed ({exc}); falling back.")
+                logger.warning("ai_unavailable")
 
     return [_local_hash_embedding(t) for t in texts], "local-hash-256"
 
@@ -251,13 +251,9 @@ class RagService:
 
     @staticmethod
     async def ensure_tables(session: AsyncSession) -> None:
-        """Idempotently create rag_documents and rag_chunks if Alembic hasn't been run."""
-        def _create_sync(sync_conn):
-            RagDocument.__table__.create(bind=sync_conn, checkfirst=True)
-            RagChunk.__table__.create(bind=sync_conn, checkfirst=True)
-
-        conn = await session.connection()
-        await conn.run_sync(_create_sync)
+        """Check migration-owned tables without granting DDL to the API."""
+        from sqlalchemy import text
+        await session.execute(text("SELECT 1 FROM rag_documents, rag_chunks LIMIT 0"))
 
     @classmethod
     async def ingest_document(
@@ -276,7 +272,9 @@ class RagService:
         if "\0" in original_name:
             raise HTTPException(status_code=400, detail="Invalid filename.")
 
-        data = await file.read()
+        if getattr(file, "size", None) and file.size > MAX_RAG_FILE_SIZE:
+            raise HTTPException(413, "Document exceeds 25 MB limit.")
+        data = await file.read(MAX_RAG_FILE_SIZE + 1)
         if not data:
             raise HTTPException(status_code=400, detail="Uploaded document is empty.")
         if len(data) > MAX_RAG_FILE_SIZE:
@@ -305,7 +303,7 @@ class RagService:
                 metadata={"checksum": checksum},
             )
         except Exception as storage_err:
-            logger.info(f"RAG raw storage upload skipped ({storage_err}); indexed chunks remain active.")
+            logger.warning("storage_unavailable")
             storage_key = None
 
         chunk_texts = [
@@ -635,7 +633,7 @@ class RagService:
             except AIUnavailableError:
                 pass
             except Exception as exc:
-                logger.warning(f"RAG AI generation failed, using clause-grounded synthesis fallback: {exc}")
+                logger.warning("ai_unavailable")
 
         if not ai_output:
             top_clause = clauses[0]

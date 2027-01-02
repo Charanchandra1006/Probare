@@ -87,7 +87,7 @@ services:
       - STORAGE_SECRET_KEY=minioadmin
       - STORAGE_BUCKET=qems-evidence
       - RATE_LIMIT_ENABLED=true
-      - TRUSTED_PROXY_HEADERS=true
+      - TRUSTED_PROXY_HEADERS=false
       - ENABLE_GZIP_COMPRESSION=true
     depends_on:
       postgres:

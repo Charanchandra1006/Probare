@@ -25,14 +25,18 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             # Uvicorn's access log formats the ASGI scope at response start.
             request.state.graph_challenges = request.query_params.getlist("validationToken")
             request.scope["query_string"] = b""
-        request_id = request.headers.get("X-Request-ID", str(uuid.uuid4()))
-        correlation_id = request.headers.get("X-Correlation-ID", request_id)
+        request_id = str(uuid.uuid4())
+        correlation_id = request_id
 
         request.state.request_id = request_id
         request.state.correlation_id = correlation_id
 
         start_time = time.perf_counter()
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            from app.api.errors import global_exception_handler
+            response = await global_exception_handler(request, exc)
         duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
         response.headers["X-Request-ID"] = request_id
@@ -40,10 +44,12 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         response.headers["X-Response-Time-Ms"] = str(duration_ms)
         response.headers["X-Served-By"] = get_instance_id()
 
-        if duration_ms > 2000 or response.status_code >= 500:
-            logger.warning(
-                f"{request.method} {request.url.path} -> {response.status_code} ({duration_ms}ms) "
-                f"[req={request_id} instance={get_instance_id()}]"
-            )
+        from app.core.database import engine
 
+        pool = engine.pool
+        logger.bind(
+            request_id=request_id, route=getattr(request.scope.get("route"), "path", "unmatched"),
+            status=response.status_code, duration_ms=duration_ms,
+            pool_size=pool.size(), checked_out=pool.checkedout(), overflow=pool.overflow(),
+        ).info("request")
         return response

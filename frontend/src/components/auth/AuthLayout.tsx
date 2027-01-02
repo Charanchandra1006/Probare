@@ -9,7 +9,7 @@ export const AuthLayout: React.FC<{ children: React.ReactNode; title: string; su
         <div className="relative z-10">
           <div className="flex items-center space-x-3 mb-8">
             <div className="w-10 h-10 flex items-center justify-center transition drop-shadow-sm">
-              <svg width="100%" height="100%" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <svg aria-hidden="true" width="100%" height="100%" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
                 <defs>
                   <linearGradient id="tealGradAL" x1="0%" y1="0%" x2="100%" y2="100%">
                     <stop offset="0%" stopColor="#14b8a6" />
@@ -46,7 +46,7 @@ export const AuthLayout: React.FC<{ children: React.ReactNode; title: string; su
         <div className="mx-auto w-full max-w-sm lg:w-96">
           <div className="mb-8 lg:hidden flex items-center space-x-3">
             <div className="w-8 h-8 flex items-center justify-center">
-              <svg width="100%" height="100%" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <svg aria-hidden="true" width="100%" height="100%" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
                 <path d="M25 45 C25 10 45 5 70 5 C95 5 95 30 95 45 C95 70 80 85 60 85 C40 85 30 75 25 65 Z" fill="#14b8a6" />
                 <path d="M25 95 V 20 C25 15 35 15 45 25 V 80 C45 95 35 100 25 95 Z" fill="#0f172a" />
                 <path d="M45 80 C60 80 80 75 80 50 C80 30 65 25 45 25 C30 25 25 35 25 45 C25 60 30 80 45 80 Z" fill="#0f172a" />

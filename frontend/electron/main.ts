@@ -4,7 +4,7 @@ const fs = require('fs');
 
 const isDev = !app.isPackaged;
 
-let mainWindow;
+let mainWindow: import("electron").BrowserWindow | null = null;
 
 function createWindow() {
   mainWindow = new BrowserWindow({

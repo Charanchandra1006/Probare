@@ -46,7 +46,7 @@ def test_client_identifier_prefers_hashed_token_over_ip():
     ident_auth = get_client_identifier(req_auth)
     assert ident_auth.startswith("tok:")
     assert "sample" not in ident_auth
-    assert get_client_identifier(req_ip) == "ip:203.0.113.5"
+    assert get_client_identifier(req_ip) == "ip:10.0.0.1"  # untrusted peer
 
 
 @pytest.mark.asyncio

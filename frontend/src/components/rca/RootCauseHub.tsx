@@ -81,15 +81,22 @@ export const RootCauseHub: React.FC = () => {
   const [aiLoading, setAiLoading] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  // Initialize once per event so polling preserves in-progress RCA edits.
+  const initialized = React.useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!activeEvent) return;
+    if (!activeEvent) {
+      initialized.current = undefined;
+      return;
+    }
+    if (initialized.current === activeEvent.id) return;
+    initialized.current = activeEvent.id;
     setWhys(extractWhys(activeEvent.rca));
     setFishbone((activeEvent.rca?.fishboneCategory as FishboneCategory) || 'Process');
     setPrimaryCause(activeEvent.rca?.primaryCategory || activeEvent.rootCause || 'Process Gap');
     setOtherCause('');
     setRecurrenceRisk(Number(activeEvent.rca?.recurrenceRisk || 3) || 3);
     setPreventativeMeasure(activeEvent.rca?.preventativeMeasure || '');
-  }, [activeEvent?.id]);
+  }, [activeEvent]);
 
   const analyzedCount = (events || []).filter((e) => Boolean(e.rca || e.rootCause)).length;
   const pendingCount = (events || []).length - analyzedCount;

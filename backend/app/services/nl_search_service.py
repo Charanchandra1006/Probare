@@ -384,7 +384,7 @@ async def interpret_nl_search(
     except AIUnavailableError:
         return fallback, False
     except Exception as exc:
-        logger.warning(f"NL search AI parse failed, using deterministic fallback: {exc}")
+        logger.warning("ai_invalid_response")
         return fallback, False
 
 

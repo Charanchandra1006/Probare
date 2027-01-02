@@ -13,6 +13,16 @@ import { formatCalibrationId } from '../../services/api';
 import { formatEventId } from '../../services/api/events';
 import { useQueryClient } from '@tanstack/react-query';
 
+const getAlignmentPercent = (session: any): number | null => {
+  if (!session?.revealed) return null;
+  const parts = session?.participants || [];
+  const scoredCount = parts.filter((p: any) => p.score != null).length;
+  if (scoredCount === 0 && session?.finalCalibratedScore == null) return null;
+  if (scoredCount < 2) return 100;
+  const variance = typeof session?.scoreVariance === 'number' ? session.scoreVariance : 0;
+  return Math.max(0, Math.round(100 - variance));
+};
+
 export const CalibrationCenter: React.FC = () => {
   const {
     scopeKey, api: { calibrationsApi },
@@ -66,15 +76,22 @@ export const CalibrationCenter: React.FC = () => {
   const selectedSession =
     calibrations.find((c) => c.id === selectedSessionId) || calibrations[0];
 
+  // A background refetch for the same participant must not overwrite a draft.
+  const initialized = React.useRef<{ session: string; actor: typeof currentUserId } | null>(null);
   useEffect(() => {
-    if (!selectedSession) return;
+    if (!selectedSession) {
+      initialized.current = null;
+      return;
+    }
+    if (initialized.current?.session === selectedSession.id && initialized.current?.actor === currentUserId) return;
+    initialized.current = { session: selectedSession.id, actor: currentUserId };
     setConsensusInput(selectedSession.decisionRationale || '');
     const parts = selectedSession.participants || [];
     const matchedCurrent = parts.find((p) => p.id === currentUserId);
     const targetPart = matchedCurrent;
     setScoreInput(targetPart?.score != null ? String(targetPart.score) : '');
     setNotesInput(targetPart?.notes || '');
-  }, [selectedSession?.id, currentUserId]);
+  }, [selectedSession, currentUserId]);
 
   const canManageCalibration =
     projectRole === 'System Administrator' || projectRole === 'QA Manager';
@@ -226,16 +243,6 @@ export const CalibrationCenter: React.FC = () => {
       return formatEventId({ id: session.sampleCaseId });
     }
     return 'No Sample Linked';
-  };
-
-  const getAlignmentPercent = (session: any): number | null => {
-    if (!session?.revealed) return null;
-    const parts = session?.participants || [];
-    const scoredCount = parts.filter((p: any) => p.score != null).length;
-    if (scoredCount === 0 && session?.finalCalibratedScore == null) return null;
-    if (scoredCount < 2) return 100;
-    const variance = typeof session?.scoreVariance === 'number' ? session.scoreVariance : 0;
-    return Math.max(0, Math.round(100 - variance));
   };
 
   const avgTeamAlignment = useMemo(() => {

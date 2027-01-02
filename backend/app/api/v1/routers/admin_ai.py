@@ -164,7 +164,7 @@ async def update_capability_flags(
     if unknown:
         raise HTTPException(
             status_code=400,
-            detail=f"Unknown capabilities: {unknown}. Valid: {VALID_CAPABILITIES}"
+            detail="Unknown capabilities"
         )
 
     stmt = select(AIModelConfiguration).filter_by(id=config_id, tenant_id=auth.qems_tenant_id)
@@ -198,7 +198,7 @@ async def update_capability_caps(
     if unknown:
         raise HTTPException(
             status_code=400,
-            detail=f"Unknown capabilities: {unknown}. Valid: {VALID_CAPABILITIES}"
+            detail="Unknown capabilities"
         )
 
     stmt = select(AIModelConfiguration).filter_by(id=config_id, tenant_id=auth.qems_tenant_id)

@@ -90,7 +90,7 @@ export const EvidenceGallery: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [filteredEvidence, previewUrls, failedPreviews]);
+  }, [filteredEvidence, previewUrls, failedPreviews, evidenceApi]);
 
   const openEvent = (id: string) => {
     setSelectedEventId(id);

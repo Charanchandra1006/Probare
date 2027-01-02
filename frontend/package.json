@@ -10,7 +10,8 @@
     "start": "vite preview",
     "preview": "vite preview",
     "clean": "rm -rf dist dist-electron server.js",
-    "lint": "tsc --noEmit",
+    "lint": "biome lint --reporter=summary src electron",
+    "typecheck": "tsc --noEmit",
     "test": "tsx tests/production-readiness.test.ts",
     "build:electron": "esbuild electron/main.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/main.cjs && esbuild electron/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/preload.cjs",
     "dev:electron": "cross-env NODE_ENV=development npm run build:electron && concurrently \"vite --port 5173\" \"wait-on tcp:5173 && electron .\"",
@@ -46,6 +47,7 @@
     "vite": "^6.2.3"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.3.11",
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",

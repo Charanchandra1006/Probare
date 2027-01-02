@@ -1,0 +1,102 @@
+name: Platform gates
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  client:
+    runs-on: windows-2022
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      VITE_API_URL: http://127.0.0.1:1
+      VITE_CLERK_PUBLISHABLE_KEY: pk_test_cGhhc2UwLmludmFsaWQk
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.20.0
+      - run: |
+          npm install --global npm@10.9.3 --ignore-scripts
+          npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm run build:electron
+      - run: node ../engineering/production/ai_browser.cjs
+      - run: node ../engineering/production/client_browser.cjs
+      - run: node ../engineering/production/client_electron.cjs
+      - run: npm run lint
+        if: always()
+      - run: npm audit --audit-level=high
+        if: always()
+  backend:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16.16-bookworm
+        env:
+          POSTGRES_PASSWORD: ci-ephemeral
+        ports: ['127.0.0.1:55432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 3s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7.4.11-bookworm
+        ports: ['127.0.0.1:56379:6379']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.16'
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libmagic1
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -c "CREATE DATABASE probare_ci_guard"
+      - run: |
+          pip install --only-binary=:all: --no-deps -r backend/requirements-test.txt
+          pip check
+      - run: python -I ../engineering/production/ci_backend.py
+        working-directory: backend
+      - run: ruff check --select E9,F63,F7,F82 backend/app backend/tests engineering/production
+        if: always()
+      - run: ruff format --check backend/app/release.py backend/tests/unit/test_platform.py engineering/production/ci_backend.py
+        if: always()
+      - run: |
+          pip install pip-audit==2.10.0
+          pip-audit --strict --no-deps --disable-pip -r backend/requirements.txt
+          pip-audit --strict --no-deps --disable-pip -r backend/requirements-test.txt
+        if: always()
+  image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Scan checkout without emitting matched values
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/src:ro" aquasec/trivy:0.77.0 fs --scanners secret --exit-code 1 --format json /src |
+            jq -c '.Results[]? | .Target as $path | .Secrets[]? | {path: $path, kind: .RuleID}'
+      - run: bash engineering/production/image_smoke.sh
+        if: always()
+      - name: Check image for secrets
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker save probare-ci -o "$RUNNER_TEMP/backend.tar"
+          docker run --rm -v "$RUNNER_TEMP/backend.tar:/backend.tar:ro" aquasec/trivy:0.77.0 image --input /backend.tar --scanners secret --exit-code 1 --format json |
+            jq -c '.Results[]? | .Target as $path | .Secrets[]? | {path: $path, kind: .RuleID}'
+      - name: Check image advisories
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$RUNNER_TEMP/backend.tar:/backend.tar:ro" aquasec/trivy:0.77.0 image --input /backend.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json |
+            jq -c '.Results[]? | .Vulnerabilities[]? | {package: .PkgName, advisory: .VulnerabilityID, severity: .Severity}'

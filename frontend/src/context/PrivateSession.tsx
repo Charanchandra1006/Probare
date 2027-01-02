@@ -35,7 +35,7 @@ export function PrivateSession({ children }: RenderWorkspace) {
   return <Access key={JSON.stringify([userId, sessionId, orgId])} owner={owner}>{children}</Access>;
 }
 
-const Checking = () => <p role="status">Checking account access.</p>;
+const Checking = () => <output>Checking account access.</output>;
 
 function Access({ owner, children }: RenderWorkspace & { owner: SessionOwner }) {
   // Never put the pre-tenant response in a shared cache.

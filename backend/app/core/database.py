@@ -26,6 +26,7 @@ engine = create_async_engine(
     db_url,
     connect_args=db_connect_args,
     echo=False,
+    hide_parameters=True,
     future=True,
     pool_size=settings.DB_POOL_SIZE,
     max_overflow=settings.DB_MAX_OVERFLOW,

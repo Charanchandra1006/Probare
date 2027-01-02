@@ -126,7 +126,7 @@ class EvidenceService:
         # 3. Extension allowlist
         ext = os.path.splitext(sanitized)[1].lower()
         if ext not in ALLOWED_EXTENSIONS:
-            raise HTTPException(status_code=400, detail=f"File type {ext} is not allowed")
+            raise HTTPException(status_code=400, detail="File type is not allowed")
 
         # 4. Content / Signature / Magic-byte inspection
         header_chunk = file.file.read(2048)
@@ -138,7 +138,7 @@ class EvidenceService:
             try:
                 detected_mime = magic.from_buffer(header_chunk, mime=True)
             except Exception as e:
-                logger.warning(f"libmagic detection failed ({e}); falling back to signature check")
+                logger.warning("file_inspection_failed")
         if not detected_mime:
             detected_mime = _detect_signature_mime(header_chunk, ext, expected_mime)
         if not detected_mime:
@@ -190,8 +190,8 @@ class EvidenceService:
         except HTTPException:
             raise
         except Exception as e:
-            logger.error(f"Failed to upload file to storage: {e}")
-            raise HTTPException(status_code=500, detail=f"Storage upload failed: {str(e)[:180]}")
+            logger.error("storage_unavailable")
+            raise HTTPException(status_code=500, detail="Storage upload failed")
 
         # Persist DB Record
         try:
@@ -247,13 +247,13 @@ class EvidenceService:
             return evidence
 
         except Exception as db_err:
-            logger.error(f"Failed to persist Evidence DB record: {db_err}")
+            logger.error("storage_unavailable")
             await self.db.rollback()
             # Object upload succeeded but DB failed. Attempt cleanup.
             try:
                 await self.storage.delete_file(object_key)
             except Exception as cleanup_err:
-                logger.error(f"Orphaned object in storage! Key: {object_key}. Error: {cleanup_err}")
+                logger.error("storage_unavailable")
                 # Future: Could insert an OutboxEvent (with a new DB session) to guarantee cleanup later.
             raise HTTPException(status_code=500, detail="Failed to save evidence metadata")
 
@@ -316,6 +316,6 @@ class EvidenceService:
             
             await self.db.commit()
         except Exception as e:
-            logger.error(f"Failed to soft-delete Evidence: {e}")
+            logger.error("storage_unavailable")
             await self.db.rollback()
             raise HTTPException(status_code=500, detail="Could not delete evidence")

@@ -18,7 +18,7 @@ def get_evidence_service(db: AsyncSession = Depends(get_db)):
     try:
         storage = get_storage_adapter()
     except RuntimeError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Storage unavailable")
     evidence_repo = EvidenceRepository()
     event_repo = QualityEventRepository()
     audit_service = AuditService()

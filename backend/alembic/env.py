@@ -16,7 +16,7 @@ from app.core.config import settings
 
 config = context.config
 
-if config.config_file_name is not None:
+if config.config_file_name is not None and "connection" not in config.attributes:
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
@@ -53,7 +53,9 @@ async def run_migrations_online() -> None:
 
     await connectable.dispose()
 
-if context.is_offline_mode():
+if "connection" in config.attributes:
+    do_run_migrations(config.attributes["connection"])
+elif context.is_offline_mode():
     run_migrations_offline()
 else:
     asyncio.run(run_migrations_online())

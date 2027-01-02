@@ -214,7 +214,7 @@ export const QualityEventsTable: React.FC = () => {
       }
       return 0;
     });
-  }, [filteredEvents, sortField, sortDirection]);
+  }, [filteredEvents, sortField, sortDirection, nlResult]);
 
   // Paginated events
   const totalPages = Math.ceil(sortedEvents.length / pageSize);

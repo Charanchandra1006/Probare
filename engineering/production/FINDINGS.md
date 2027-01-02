@@ -2,6 +2,12 @@
 
 **Hold broad release.** M01 has a [locally verified Phase 1A patch](PHASE_1A.md). Deployed exposure remains unknown and M02 is still urgent. Baseline source review at `22fc4932fe7c724f2dafa2fd0424bc4060f25c0e` on `optimization/probare-production`. See the [baseline](BASELINE.md), [inventory](INVENTORY.md), [gate definitions](TEST_PLAN.md) and [pending owner decisions](POLICY_DECISIONS.md).
 
+## Phase 2A local evidence
+
+See [the 2A checkpoint and rollback checklist](PHASE_2A.md) for updated M09-M13 and minimum M33 evidence at 0ce92515d55b29ecb2c0286cbec5a2b65d50a81f. All six remain partial. G1 and G2 remain open.
+
+Follow-up verification on the same base preserved all 294 outcomes and passed 21 new cases. M09 passed fresh and prior production-mode boot with a restricted runtime role and real CORS construction. M10 requires actual Docker and image scan evidence. M11/M33 covered mounted HTTP and domain errors, safe correlation and redaction. M12 exercised spool capacity, 25 MiB multipart and rotating signed tokens for one actor. M13 passed clean client builds and blocking lint with warnings. Full npm audit still fails on tar 7.5.24 via electron-builder and seven moderate entries. Installer contents remain unverified. The 18 local secret scanner hits were classified by provenance in the checkpoint. No CI exceptions were added. The table below preserves the original observations.
+
 ## Reading the register
 
 The first table reconciles the master register with the baseline SHA unless a later phase is cited. Confirmed means the described source behavior is present. It does not imply exploitation. Partial identifies specific existing improvements or local evidence with outstanding criteria. Blocked identifies facts that require operational evidence. All rows have static source evidence. Explicit measurements are local. Gate references describe outstanding tests unless the baseline records a result.

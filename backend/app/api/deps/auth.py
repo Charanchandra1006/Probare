@@ -59,7 +59,18 @@ async def get_current_user(
     if not credentials:
         raise HTTPException(status_code=401, detail="Not authenticated")
     provider = get_auth_provider()
-    return await provider.authenticate(request, credentials.credentials, session)
+    auth = await provider.authenticate(request, credentials.credentials, session)
+    if settings.is_production and not getattr(request.state, "actor_counted", False):
+        import hashlib
+        from app.api.middleware.rate_limit import resolve_rate_limit_policy, RateLimiter, rate_limit_headers
+
+        policy, limit, window = resolve_rate_limit_policy(request.url.path, request.method)
+        actor = hashlib.sha256(f"{auth.qems_tenant_id}\\0{auth.qems_user_id}".encode()).hexdigest()
+        result = await RateLimiter.check(f"qems:rl:actor:{policy}:{actor}", limit, window)
+        if not result.allowed:
+            raise HTTPException(429, "Rate limit exceeded", headers=rate_limit_headers(result, f"actor-{policy}"))
+        request.state.actor_counted = True
+    return auth
 
 
 def require_tenant(capability: str):

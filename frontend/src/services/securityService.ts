@@ -90,7 +90,7 @@ export function validateUploadedFile(file: {
 
   // 1. Sanitize file name: remove control chars & unsafe HTML characters
   let cleanName = file.name
-    .replace(/[\x00-\x1f\x80-\x9f<>:"|?*]/g, '')
+    .replace(/[\p{Cc}<>:"|?*]/gu, char => char.charCodeAt(0) === 127 ? char : '')
     .trim();
 
   if (!cleanName || cleanName === '.') {
@@ -149,7 +149,10 @@ export function sanitizeText(input: unknown, maxLength: number = 5000): string {
     .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '') // remove script tags
     .replace(/javascript:/gi, '') // remove inline javascript: pseudo protocol
     .replace(/on\w+\s*=/gi, '') // remove on* handlers (onerror, onclick, onload)
-    .replace(/[\x00\x08\x0B\x0C\x0E-\x1F]/g, '') // remove unprintable control chars
+    .replace(/\p{Cc}/gu, char => {
+      const code = char.charCodeAt(0);
+      return [0, 8, 11, 12].includes(code) || (code >= 14 && code <= 31) ? '' : char;
+    })
     .trim()
     .slice(0, maxLength);
 }
