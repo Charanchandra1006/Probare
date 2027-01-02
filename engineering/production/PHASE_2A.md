@@ -150,3 +150,47 @@ Accept the locally verified implementation checkpoint, not G2/release acceptance
 ## Independent CI follow-up review (2027-01-02)
 
 Reproduced the exact Trivy 0.77.0 secret scan against a fresh archive of e39a1c53 (302 files; exit 1, one stripe-publishable-token rule at the CI fixture), then overlaid only the three reviewed follow-up paths (exit 0, zero matches, no exemptions). The build-time generated value is exactly equal to the previous inert reserved-domain fixture; the parsed workflow backend and image jobs, permissions, and client step count are unchanged. Corrected evidence links to the verified fork. No backend or frontend application changes. The Codex independent clean source comparison retained all 315 case outcomes, 304 pass/11 historical fail, and repeated clean client checks. Full audit, Linux backend and image advisory qualification remain red until exact sanitized findings or a verified scan permit disposition. The prior CI image smoke and image secret scan passed at the exact prior SHA. This is a narrow verified correction to the checkout scan, not release approval.
+
+## Phase 2A backend quality checkpoint
+
+Base `ad8c31c61ebe48e82f742e560dacf479e0111cfc` on Windows. The new `--quality` option pins this revision for the platform harness and includes every module in the outcome digest. The added node digest covers the sorted selected test IDs independently of results. Existing Phase 2A comparisons remain available without that option.
+
+### What changed in the eleven failing cases
+
+- Three health checks now assert exact 200 bodies including the instance and all three successful readiness checks (`app/main.py:122-186`). The previous comparisons omitted those fields. Production failure and redaction coverage remains in `tests/unit/test_platform.py:178-192`, including HTTP 503.
+- Evidence deletion returned 201 then 204 and recorded SOFT_DELETE. The audit test now checks the exact pair of actions without relying on unordered SQL, the status change, retained row, actor and timestamp (`app/services/evidence_service.py:292-317`).
+- Text masquerading as a PDF returned 400 with the unknown-type diagnostic on Windows. The test exercises the installed detector and also forces both a text/plain detection and missing libmagic. Each branch requires its specific rejection message and 400 (`evidence_service.py:136-155`). Simulated classification does not establish Linux results.
+- The unrelated employee received a scoped 404 instead of the old expected 403. The test compares the entire denial body with a nonexistent event after removing per-request correlation IDs and checks that the event ID is absent (`tests/api/test_security_matrix.py:96`).
+- The sync test stopped at a missing team key. It now uses the fixture event's persisted team and passes project scope in the offline update as required by `app/api/v1/routers/sync.py`. Real create and push requests must yield a conflict, preserve server title, status, ID and version and retain both snapshots in exactly one history entry. The concurrent server edit is still simulated in the fixture.
+- Two invalid SLA constructors used removed or unmapped names. Substituting current policy fields exposed a real PostgreSQL IntegrityError. Initial migration 14ef95dc8611 requires warning_threshold_percent, a1b2c3d4e5f6 retained it and g7b8c9d0e1f2 added warning_threshold_pct. The insert default at `app/models/meta.py:95` copies the canonical percentage into the required legacy column. Tests read both persisted values at 90 and the default 80. The final configured case exercises POST /api/v1/admin/sla-policies as a tenant administrator and verifies the ten-hour resolution deadline.
+- The next focused failure showed Review inheriting resolution. `app/services/sla_service.py:48` now scopes each lookup by the requested stage while retaining the existing process/severity order. Tests require the 72-hour Medium fallback with no Review policy, then 30 minutes for Review and ten hours for resolution with both present. Draft to Logged uses the resolution default in `workflow_service.py:125`.
+- Two warning examples assumed different boundaries. Both original times remain checked. At 5.5 and 4 hours left of 24 the backend helper returns ON_TRACK and DUE_SOON respectively. Tests additionally check exactly 20% and 5% remaining and one second before each boundary. No production threshold changed. No direct application caller of calculate_status was found. The worker uses elapsed minutes and policy duration, and `frontend/src/services/api/events.ts:44` uses hours remaining (both examples At Risk). Cross-client policy remains open under M24.
+
+### Guarded verification
+
+Reused the clean-installed Python 3.12.6 environment, isolated PostgreSQL 16.16 and Redis 7.4.11 with verified private listeners, synthetic storage and provider fixtures and outbound network guard. From the worktree root run `.venv\phase2a-clean\Scripts\python.exe -I engineering/production/phase1b.py --platform --quality` with each suffix below. Times are worker seconds, excluding service setup and teardown.
+
+| Suffix | Result | Seconds |
+| --- | --- | ---: |
+| suite --base | 304 passed, 11 failed | 108.950 |
+| quality | 17 passed including mounted policy creation | 19.453 |
+| regression | 186 passed | 135.930 |
+| suite | 315 passed (222 API, 21 services, 6 integration, 66 unit) | 112.008 |
+| fresh | head m3a4b5c6d7e8, restricted production boot | 16.544 |
+| prior | same head and boot, historical marker retained | 17.610 |
+
+No skips or expected failures. The first fixture corrections yielded 13/17 in 15.877s, then 16/17 in 15.343s after the compatibility insert and remaining API test fixes. Stage filtering yielded 17/17 in 17.800s and 315/315 in 115.116s before strengthening the policy creation test to use the mounted API. The regression and migration checks used the same application code as the final suite.
+
+- Both full collections SHA-256 `2cb4777c510d1217d8f67a4f8cf6223f7888ee140aef01d3a597f1f381e9c168`.
+- Original outcomes `7b6e4ab7086da5b712305e04b0435f9375a3d10355438200070f67f19d7838d3`. Candidate outcomes `11f0adb436958e63c1540fb6236077f71391fcaf132cf86ccfb906ec7fe8b6d1`.
+- Ruff 0.14.10 passed both CI commands in 0.199s combined, `ruff check --select E9,F63,F7,F82 backend/app backend/tests engineering/production` and `ruff format --check backend/app/release.py backend/tests/unit/test_platform.py engineering/production/ci_backend.py`.
+
+### Release limits and rollback
+
+The coordinating review of Actions run 53236766334 at the base verified the client builds, lint, tests, browser and IPC checks, image smoke and both secret scans. Linux backend, image advisory and full npm audit gates remained red. Linux failure identities and image advisory rows require sanitized logs. No new CI dispatch, client changes, installer or deployment here. The full locked tar advisory remains blocking even though it is in the build chain.
+
+Check both SLA columns and populated stage names against approved staging schema before release. In particular, historical acknowledgement policies no longer supply resolution deadlines. No history rewrite, schema change or recalculation of existing deadlines. Roll application code back to the compatible prior artifact if necessary, retaining records and reviewing deadlines created during the window. Rollback reintroduces the prior insert and cross-stage risks. G1 and G2 remain open.
+
+### Independent coordinating verification (2027-01-02)
+
+Reviewed all twelve changed paths and confirmed no untracked changes, no new migration, unchanged reference hashes and no frontend changes. Independently repeated the guarded pinned-baseline suite (304 passed, 11 failed, 102.242s), candidate suite (315 passed, zero failures/skips, 102.169s), and fresh/prior migrations with restricted production boot (14.421s and 15.298s; prior marker retained). Identical 315-node digest `2cb4777c510d1217d8f67a4f8cf6223f7888ee140aef01d3a597f1f381e9c168`; exact original and corrected outcome digests match the above. All twelve source hashes unchanged over the runs. Ruff lint, scoped format and `git diff --check` passed. Accept the local quality checkpoint; require the actual Linux backend CI result and retain security/audit and SLA stage-mapping release gates before any release. No test skipped or weakened, no deployment.

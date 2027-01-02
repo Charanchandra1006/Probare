@@ -108,6 +108,12 @@ async def test_evidence_audit_history_preserved(client: AsyncClient, db_session:
     result = await db_session.execute(stmt)
     logs = result.scalars().all()
     
-    assert len(logs) == 2 # CREATE and DELETE
-    assert logs[0].action == "CREATE"
-    assert logs[1].action == "DELETE"
+    from app.models.quality import Evidence
+
+    assert sorted(log.action for log in logs) == ["CREATE", "SOFT_DELETE"]
+    deleted = next(log for log in logs if log.action == "SOFT_DELETE")
+    assert deleted.old_value["status"] == "active"
+    assert deleted.new_value["status"] == "soft_deleted"
+    row = await db_session.get(Evidence, evidence_id, populate_existing=True)
+    assert row.soft_deleted_at is not None
+    assert row.soft_deleted_by == deleted.actor_id == data["user"].id

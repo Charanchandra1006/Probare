@@ -3,13 +3,10 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.sla_service import SLAService
 from app.models.meta import SLAPolicy, Process, QualityCategory
-from app.models.core import Tenant
 
 @pytest.fixture
-async def sla_base_entities(db_session: AsyncSession):
-    tenant = Tenant(name="SLA Tenant")
-    db_session.add(tenant)
-    await db_session.flush()
+async def sla_base_entities(db_session: AsyncSession, setup_ai_test_data):
+    tenant = setup_ai_test_data["tenant"]
 
     cat = QualityCategory(tenant_id=tenant.id, name="Test Category")
     db_session.add(cat)
@@ -19,7 +16,7 @@ async def sla_base_entities(db_session: AsyncSession):
     db_session.add(process)
     await db_session.flush()
     
-    return {"tenant": tenant, "process": process}
+    return {"tenant": tenant, "process": process, "admin": setup_ai_test_data["user"]}
 
 @pytest.mark.asyncio
 async def test_sla_due_date_fallback(db_session: AsyncSession, sla_base_entities):
@@ -37,21 +34,45 @@ async def test_sla_due_date_fallback(db_session: AsyncSession, sla_base_entities
     assert due_low == now + timedelta(hours=168)
 
 @pytest.mark.asyncio
-async def test_sla_due_date_with_configured_policy(db_session: AsyncSession, sla_base_entities):
-    now = datetime(2025, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+async def test_sla_due_date_with_configured_policy(client, db_session: AsyncSession, sla_base_entities):
     tenant = sla_base_entities["tenant"]
     process = sla_base_entities["process"]
-    
-    policy = SLAPolicy(
-        tenant_id=tenant.id,
-        process_id=process.id,
-        name="Test Policy",
-        severity="Medium",
-        resolution_target_hours=10
+    admin = sla_base_entities["admin"]
+    await db_session.commit()  # Make the process visible to the API session.
+
+    response = await client.post(
+        "/api/v1/admin/sla-policies",
+        headers={"Authorization": f"Bearer dev_{admin.id}"},
+        json={
+            "process_id": process.id,
+            "stage": "resolution",
+            "use_working_hours": "calendar",
+            "severity": "Medium",
+            "duration_minutes": 600,
+            "warning_threshold_pct": 90,
+        },
     )
-    db_session.add(policy)
+    assert response.status_code == 201
+    assert response.json()["warning_threshold_pct"] == 90
+    policy = await db_session.get(SLAPolicy, response.json()["id"])
+    now = policy.effective_from
+    assert policy.tenant_id == tenant.id
+    assert policy._legacy_warning_pct == policy.warning_threshold_pct == 90
+    assert await SLAService.calculate_due_date(
+        db_session, now, tenant.id, process.id, "Medium", stage="Review"
+    ) == (now + timedelta(hours=72), True)
+    review = SLAPolicy(
+        tenant_id=tenant.id, process_id=process.id, stage="Review", severity="Medium",
+        duration_minutes=30, use_working_hours="calendar", effective_from=now,
+    )
+    db_session.add(review)
     await db_session.flush()
-    
+    await db_session.refresh(review)
+    assert review._legacy_warning_pct == review.warning_threshold_pct == 80
+    assert await SLAService.calculate_due_date(
+        db_session, now, tenant.id, process.id, "Medium", stage="Review"
+    ) == (now + timedelta(minutes=30), False)
+
     # Should use the policy's 10 hours instead of the fallback 72 hours
     due, is_fallback = await SLAService.calculate_due_date(db_session, now, tenant.id, process.id, "Medium")
     assert is_fallback is False
@@ -70,7 +91,10 @@ def test_sla_status_due_soon():
     created_at = now - timedelta(hours=18.5)
     due_at = created_at + timedelta(hours=24) # 5.5 hours remaining
     status = SLAService.calculate_status(created_at, due_at, None, current_time=now)
-    assert status == "DUE_SOON"
+    assert status == "ON_TRACK"
+    boundary = due_at - timedelta(minutes=288)  # 20% remaining
+    assert SLAService.calculate_status(created_at, due_at, None, boundary - timedelta(seconds=1)) == "ON_TRACK"
+    assert SLAService.calculate_status(created_at, due_at, None, boundary) == "DUE_SOON"
 
 def test_sla_status_at_risk():
     now = datetime(2025, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -78,7 +102,10 @@ def test_sla_status_at_risk():
     due_at = created_at + timedelta(hours=24) # 4 hours remaining out of 24 (16.6% remaining, < 20% fallback)
     
     status = SLAService.calculate_status(created_at, due_at, None, current_time=now)
-    assert status == "AT_RISK"
+    assert status == "DUE_SOON"
+    boundary = due_at - timedelta(minutes=72)  # 5% remaining
+    assert SLAService.calculate_status(created_at, due_at, None, boundary - timedelta(seconds=1)) == "DUE_SOON"
+    assert SLAService.calculate_status(created_at, due_at, None, boundary) == "AT_RISK"
 
 def test_sla_status_breached():
     now = datetime(2025, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -119,7 +146,7 @@ def test_sla_status_custom_policy():
     created_at = now - timedelta(hours=1)
     due_at = created_at + timedelta(hours=10)
     
-    policy = SLAPolicy(warning_threshold_percent=90) # warning when 10% remaining
+    policy = SLAPolicy(warning_threshold_pct=90) # warning when 10% remaining
     
     # 2 hours remaining out of 10 = 20%
     # With warning=10%, 20% remaining should be ON_TRACK.

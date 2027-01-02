@@ -98,7 +98,7 @@ async def test_idor_unrelated_employee_access(security_data):
     settings.APPLICATION_ENV = "development"
     """
     Test: Frontline Employee 2 attempts to GET Event 1 conversation.
-    Expected: 403 Forbidden. (Project membership does not grant arbitrary event access).
+    Expected: scoped 404 indistinguishable from a missing event.
     """
     p_a = security_data["p_a"]
     u_emp2 = security_data["u_emp2"]
@@ -110,8 +110,15 @@ async def test_idor_unrelated_employee_access(security_data):
             f"/api/v1/projects/{p_a.id}/quality-events/{e1.id}/conversation",
             headers={"Authorization": f"Bearer dev_{u_emp2.id}"}
         )
-        # Verify Employee 2 cannot access Employee 1's conversation
-        assert response.status_code == 403
+        missing = await client.get(
+            f"/api/v1/projects/{p_a.id}/quality-events/{uuid.uuid4()}/conversation",
+            headers={"Authorization": f"Bearer dev_{u_emp2.id}"},
+        )
+        assert response.status_code == missing.status_code == 404
+        assert response.text.replace(response.headers["x-request-id"], "") == missing.text.replace(
+            missing.headers["x-request-id"], ""
+        )
+        assert e1.id not in response.text
 
 
 @pytest.mark.asyncio

@@ -52,18 +52,31 @@ async def test_evidence_magic_byte_mismatch(client: AsyncClient, db_session: Asy
     headers = {"Authorization": f"Bearer dev_{data['user'].id}"}
     
     fake_text = b"Just some plain text, not a PDF"
-    files = {'file': ('fake.pdf', io.BytesIO(fake_text), 'application/pdf')}
-    data_payload = {'title': 'Magic Mismatch'}
-    
-    response = await client.post(
-        f"/api/v1/projects/{data['project'].id}/quality-events/{data['event'].id}/evidence",
-        headers=headers,
-        data=data_payload,
-        files=files
-    )
-    
-    assert response.status_code == 400
-    assert "File content does not match its extension" in response.text
+    from unittest.mock import Mock, patch
+    from app.services import evidence_service
+
+    async def reject():
+        response = await client.post(
+            f"/api/v1/projects/{data['project'].id}/quality-events/{data['event'].id}/evidence",
+            headers=headers,
+            data={"title": "Magic Mismatch"},
+            files={"file": ("fake.pdf", io.BytesIO(fake_text), "application/pdf")},
+        )
+        assert response.status_code == 400
+        return response.text
+
+    # Exercise the installed detector, then both branches on every platform.
+    mismatch = "File content does not match its extension (magic byte mismatch)"
+    unknown = "Could not determine file type securely"
+    assert (mismatch if evidence_service.magic is not None else unknown) in await reject()
+    detector = Mock()
+    detector.from_buffer.return_value = "text/plain"
+    with patch.object(evidence_service, "magic", detector):
+        assert mismatch in await reject()
+        detector.from_buffer.assert_called_once_with(fake_text, mime=True)
+    with patch.object(evidence_service, "magic", None):
+        assert unknown in await reject()
+
 
 @pytest.mark.asyncio
 async def test_evidence_path_traversal(client: AsyncClient, db_session: AsyncSession, setup_ai_test_data):

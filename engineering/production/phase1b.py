@@ -163,6 +163,14 @@ def configure_platform():
     harness.BASE = "0ce92515d55b29ecb2c0286cbec5a2b65d50a81f"
     harness.TEST = "backend/tests/unit/test_platform.py"
     harness.SELECT["platform"] = "test_platform"
+    if "--quality" in sys.argv:
+        harness.BASE = "ad8c31c61ebe48e82f742e560dacf479e0111cfc"
+        harness.TEST = ""  # Include every module in the original case digest.
+        harness.SELECT["quality"] = (
+            "test_sla_service or test_sync_engine or test_health or "
+            "test_evidence_audit_history_preserved or test_evidence_magic_byte_mismatch "
+            "or test_idor_unrelated_employee_access"
+        )
 
 
 async def runtime_role(private, name, dsn):
@@ -265,7 +273,7 @@ def snapshot(work, base, selection):
     (work / matrix).parent.mkdir(parents=True, exist_ok=True)
     (work / matrix).write_bytes((harness.ROOT / matrix).read_bytes())
     if base:
-        if harness.TEST.endswith(("test_identity.py", "test_derived_data.py", "test_graph_inbox.py", "test_client_scope.py", "test_platform.py")):
+        if not harness.TEST or harness.TEST.endswith(("test_identity.py", "test_derived_data.py", "test_graph_inbox.py", "test_client_scope.py", "test_platform.py")):
             harness.require(selection == "suite", "use --base only for the pinned suite")
             (work / matrix).write_bytes(harness.git("show", harness.BASE + ":" + matrix.as_posix()))
         return original(work, base, selection)
@@ -311,7 +319,10 @@ def main():
     mode.add_argument("--graph", action="store_true")
     mode.add_argument("--platform", action="store_true")
     mode.add_argument("--client", action="store_true")
+    parser.add_argument("--quality", action="store_true")
     args = parser.parse_args()
+    if args.quality and not args.platform:
+        parser.error("--quality requires --platform")
     lab = harness.lab
     venv = ".venv/phase1b-identity" if args.identity else ".venv/phase1b"
     if args.graph or args.client or args.platform:
@@ -340,6 +351,8 @@ def main():
                           "--platform" if args.platform else "--client" if args.client else "--graph" if args.graph else "--derived" if args.derived else "--identity"]
                 if args.base:
                     worker.append("--base")
+            if args.quality:
+                worker.append("--quality")
             result = subprocess.run([sys.executable, "-I", *worker],
                                     cwd=work / "backend", env=lab.isolated_environment(work),
                                     input=json.dumps(payload), text=True, capture_output=True, timeout=900)

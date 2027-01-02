@@ -90,6 +90,12 @@ class SLAPolicy(Base, UUIDMixin, TimestampMixin, TenantMixin):
     duration_minutes = Column(Integer, nullable=False)
     use_working_hours = Column(String(50), nullable=False) # 'calendar' | 'working_hours_only'
     warning_threshold_pct = Column(Integer, nullable=False, default=80)
+    # The original NOT NULL column survived the stage migration. Mirror the
+    # canonical value on insert without using historical values for decisions.
+    _legacy_warning_pct = Column(
+        "warning_threshold_percent", Integer, nullable=False,
+        default=lambda context: context.get_current_parameters()["warning_threshold_pct"],
+    )
     pause_on = Column(JSONB, nullable=True)
     escalation_matrix_id = Column(String(36), ForeignKey('escalation_matrices.id', ondelete='SET NULL'), nullable=True)
     active = Column(Boolean, nullable=False, default=True)

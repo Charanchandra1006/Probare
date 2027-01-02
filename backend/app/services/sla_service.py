@@ -45,7 +45,7 @@ class SLAService:
             {"tenant_id": tenant_id, "process_id": process_id, "severity": None, "active": True},
             {"tenant_id": tenant_id, "process_id": None, "severity": sev_norm, "active": True},
         ]:
-            stmt = select(SLAPolicy).filter_by(**filter_kwargs)
+            stmt = select(SLAPolicy).filter_by(stage=stage, **filter_kwargs)
             policy = (await session.execute(stmt)).scalars().first()
             if policy:
                 break

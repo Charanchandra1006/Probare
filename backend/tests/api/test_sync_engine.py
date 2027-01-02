@@ -36,7 +36,7 @@ async def test_offline_sync_and_conflict_resolution(
         "error_type_id": "error-1",
         "sop_id": "sop-1",
         "employee_id": user_id,
-        "team_id": setup_ai_test_data['team'].id,
+        "team_id": setup_ai_test_data['event'].team_id,
         "customer_impact": "None"
     }
     
@@ -52,6 +52,7 @@ async def test_offline_sync_and_conflict_resolution(
     # 2. Simulate offline local edit by the user
     # The client edits it locally and queues it in sync_outbox
     offline_payload = {
+        "project_id": project_id,
         "title": "Offline Edited Title",
         "description": "Offline Edited Description",
         "status": "Under Review",  # A workflow critical field
@@ -60,12 +61,6 @@ async def test_offline_sync_and_conflict_resolution(
     
     # 3. Simulate another user editing it online while this user is offline (creating a conflict)
     # They update the status to "Closed"
-    conflict_payload = {
-        "title": "Online Title",
-        "status": "Closed",
-        "version": initial_version
-    }
-    
     # We bypass the transition API just for test state modification
     event = await db_session.get(QualityEvent, server_event_id)
     event.status = "Closed"
@@ -96,19 +91,22 @@ async def test_offline_sync_and_conflict_resolution(
     assert push_resp.status_code == 200
     push_results = push_resp.json()["results"]
     assert len(push_results) == 1
-    assert push_results[0]["success"] == True
-    assert push_results[0]["conflict"] == True # Conflict should be detected
+    assert push_results[0]["success"] is True
+    assert push_results[0]["conflict"] is True
     
     # 5. Verify Conflict Resolution Output
     await db_session.refresh(event)
     
     # Server wins for workflow-critical fields
     assert event.status == "Closed"
+    assert event.title == "Online Title"
+    assert push_results[0]["server_version"] == event.version == initial_version + 1
+    assert push_results[0]["server_id"] == server_event_id
     
     # 6. Verify SyncHistoryLog is written (No Data Loss)
     stmt = select(SyncHistoryLog).where(SyncHistoryLog.entity_id == server_event_id)
     result = await db_session.execute(stmt)
-    history_log = result.scalars().first()
+    history_log = result.scalar_one()
     
     assert history_log is not None
     assert history_log.conflict_reason == "Concurrent modification detected on update"

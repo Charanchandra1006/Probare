@@ -112,6 +112,9 @@ class Results(lab.Results):
             self.original.append((report.nodeid, report.when, report.outcome))
 
     def pytest_sessionfinish(self, session, exitstatus):
+        self.counts["node_ids_sha256"] = hashlib.sha256(
+            json.dumps(sorted(item.nodeid for item in session.items)).encode()
+        ).hexdigest()
         self.counts["original_cases_sha256"] = hashlib.sha256(
             json.dumps(sorted(self.original)).encode()
         ).hexdigest()
