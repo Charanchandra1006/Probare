@@ -1,152 +1,108 @@
-/* Scoped styles for the Probare marketing landing page so the main QEMS app theme is unaffected */
+/* Warm editorial theme scoped strictly to the Probare marketing landing page */
 
 .probare-landing {
-  background-color: #030303;
-  color: #ffffff;
-  font-family: var(--font-body);
+  --pb-bg: #faf8f4;
+  --pb-bg-alt: #f3efe7;
+  --pb-surface: #ffffff;
+  --pb-border: #e5dfd3;
+  --pb-border-strong: #d4cbb9;
+  --pb-ink: #14213d;
+  --pb-ink-body: #3f4654;
+  --pb-ink-muted: #646b78;
+  --pb-accent: #0f766e;
+  --pb-accent-soft: #e6f4f1;
+  --pb-accent-border: #99d5cc;
+
+  background-color: var(--pb-bg);
+  color: var(--pb-ink);
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
   scroll-behavior: smooth;
 }
 
-.probare-landing h1,
-.probare-landing h2,
-.probare-landing h3,
-.probare-landing h4,
-.probare-landing h5,
-.probare-landing h6 {
-  font-family: var(--font-display);
-  letter-spacing: -0.025em;
-  text-wrap: balance;
+.probare-landing .font-serif-display {
+  font-family: 'Instrument Serif', Georgia, Cambria, 'Times New Roman', serif;
+  letter-spacing: -0.02em;
 }
 
-.probare-landing h1 {
-  font-size: clamp(3.5rem, 8vw, 120px);
-  line-height: 0.85;
-  font-weight: 500;
-  letter-spacing: -0.05em;
+.probare-landing .pb-card {
+  background-color: var(--pb-surface);
+  border: 1px solid var(--pb-border);
+  box-shadow:
+    0 1px 2px rgba(20, 33, 61, 0.04),
+    0 8px 24px -14px rgba(20, 33, 61, 0.08);
 }
 
-.probare-landing h2 {
-  font-size: clamp(2.5rem, 5vw, 4.5rem);
-  line-height: 0.95;
-  font-weight: 500;
-  letter-spacing: -0.04em;
+.probare-landing .pb-btn-primary {
+  background-color: var(--pb-ink);
+  color: #ffffff;
+  transition: background-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
 }
 
-.probare-landing h3 {
-  font-size: clamp(1.875rem, 3vw, 2.25rem);
-  font-weight: 500;
-  letter-spacing: -0.03em;
+.probare-landing .pb-btn-primary:hover {
+  background-color: #0e172c;
+  box-shadow: 0 8px 20px -8px rgba(20, 33, 61, 0.45);
+}
+
+.probare-landing .pb-btn-primary:active {
+  transform: scale(0.98);
+}
+
+.probare-landing .pb-btn-secondary {
+  background-color: #ffffff;
+  color: var(--pb-ink);
+  border: 1px solid var(--pb-border-strong);
+  transition: background-color 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
+}
+
+.probare-landing .pb-btn-secondary:hover {
+  background-color: #f6f3ec;
+  border-color: var(--pb-ink);
+}
+
+.probare-landing .pb-btn-secondary:active {
+  transform: scale(0.98);
+}
+
+.probare-landing .pb-eyebrow {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--pb-accent);
+}
+
+.probare-landing .pb-code-surface {
+  background-color: #111827;
+  color: #e5e7eb;
+  font-family: 'JetBrains Mono', monospace;
 }
 
 .probare-landing :focus-visible {
-  outline: 1px solid rgba(255, 255, 255, 0.2) !important;
+  outline: 2px solid var(--pb-accent) !important;
   outline-offset: 2px !important;
-}
-
-.probare-landing .glass {
-  background-color: rgba(10, 10, 10, 0.5);
-  backdrop-filter: blur(40px);
-  -webkit-backdrop-filter: blur(40px);
-  border: 1px solid rgba(255, 255, 255, 0.05);
-  box-shadow: var(--shadow-glass);
-}
-
-.probare-landing .text-gradient {
-  background-clip: text;
-  -webkit-background-clip: text;
-  color: transparent;
-  background-image: linear-gradient(to bottom, #ffffff, #ffffff, rgba(255, 255, 255, 0.4));
-}
-
-.probare-landing .bg-noise {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
-  pointer-events: none;
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)' opacity='0.04'/%3E%3C/svg%3E");
-}
-
-.probare-landing .ambient-orb {
-  position: absolute;
-  border-radius: 50%;
-  filter: blur(120px);
-  animation: probare-float 20s infinite ease-in-out alternate;
-  opacity: 0.15;
-}
-
-.probare-landing .ambient-orb-1 {
-  width: 600px;
-  height: 600px;
-  background: #ffffff;
-  top: -100px;
-  left: -100px;
-  animation-delay: 0s;
-}
-
-.probare-landing .ambient-orb-2 {
-  width: 800px;
-  height: 800px;
-  background: rgba(255, 255, 255, 0.5);
-  bottom: -200px;
-  right: -200px;
-  animation-delay: -5s;
-}
-
-@keyframes probare-float {
-  0% {
-    transform: translate(0, 0) scale(1);
-  }
-  100% {
-    transform: translate(100px, 150px) scale(1.2);
-  }
-}
-
-.probare-landing .perspective-grid {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  height: 50vh;
-  background-image:
-    linear-gradient(to right, rgba(255, 255, 255, 0.05) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
-  background-size: 50px 50px;
-  transform: perspective(500px) rotateX(60deg) translateY(100px) translateZ(-200px);
-  transform-origin: bottom center;
-  mask-image: linear-gradient(to top, black, transparent);
-  -webkit-mask-image: linear-gradient(to top, black, transparent);
-}
-
-.probare-landing .perspective-app {
-  transform: perspective(2000px) rotateX(10deg) rotateY(-5deg) rotateZ(1deg);
-  transition: transform 0.5s ease-out;
-  transform-style: preserve-3d;
-}
-
-.probare-landing .perspective-app:hover {
-  transform: perspective(2000px) rotateX(0deg) rotateY(0deg) rotateZ(0deg);
 }
 
 html.probare-landing-active {
   scroll-behavior: smooth;
-  background-color: #030303;
+  background-color: #faf8f4;
 }
 
 html.probare-landing-active::-webkit-scrollbar {
-  width: 6px;
+  width: 7px;
 }
 
 html.probare-landing-active::-webkit-scrollbar-track {
-  background: #030303;
+  background: #faf8f4;
 }
 
 html.probare-landing-active::-webkit-scrollbar-thumb {
-  background: #222222;
-  border-radius: 3px;
+  background: #d4cbb9;
+  border-radius: 4px;
 }
 
 html.probare-landing-active::-webkit-scrollbar-thumb:hover {
-  background: #444444;
+  background: #b5aa95;
 }

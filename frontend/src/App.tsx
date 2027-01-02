@@ -185,7 +185,7 @@ const AppContent: React.FC = () => {
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ReactQueryDevtools } from '@tanstack/react-query-devtools';
-import { ClerkProvider, SignedIn, SignedOut } from '@clerk/clerk-react';
+import { ClerkProvider, SignedIn, SignedOut, ClerkLoading } from '@clerk/clerk-react';
 import { Login } from './components/auth/Login';
 import { Register } from './components/auth/Register';
 import { LandingPage } from './components/landing/LandingPage';
@@ -261,6 +261,23 @@ export default function App() {
     <ClerkProvider publishableKey={clerkPubKey}>
       <QueryClientProvider client={queryClient}>
         <ErrorBoundary fallbackTitle="Probare Platform Error">
+          <ClerkLoading>
+            {window.location.pathname === '/login' || window.location.pathname === '/register' ? (
+              <div className="flex min-h-screen items-center justify-center bg-[#faf8f4] text-[#14213d] text-sm font-medium">
+                Loading Probare...
+              </div>
+            ) : (
+              <LandingPage
+                onNavigate={(path) => {
+                  if (window.location.pathname !== path) {
+                    window.history.pushState({}, '', path);
+                    window.dispatchEvent(new PopStateEvent('popstate'));
+                    window.scrollTo(0, 0);
+                  }
+                }}
+              />
+            )}
+          </ClerkLoading>
           <SignedIn>
             <QEMSProvider>
               <AppContent />

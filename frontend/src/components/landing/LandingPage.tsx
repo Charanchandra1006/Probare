@@ -1,23 +1,21 @@
 import { useEffect } from 'react';
 import { Analytics } from '@vercel/analytics/react';
-import '@fontsource-variable/bricolage-grotesque';
-import '@fontsource-variable/onest';
 import './landing.css';
-import { Header } from './Header';
-import { Hero } from './Hero';
-import { Problem } from './Problem';
-import { Lifecycle } from './Lifecycle';
-import { WorksOffline } from './WorksOffline';
-import { SLA } from './SLA';
-import { Roles } from './Roles';
-import { Trio, AIAssist, Insight, Trust } from './Features';
-import { Download } from './Download';
-import { WebApp } from './WebApp';
-import { ReleaseNotes } from './ReleaseNotes';
-import { FAQ } from './FAQ';
-import { Footer } from './Footer';
-import { Reveal } from './Reveal';
-import OceanBackground from './fft-ocean/index';
+import {
+  EditorialHeader,
+  EditorialHero,
+  MetricsStrip,
+  HowItWorks,
+  FeatureDeepDives,
+  PlatformSpotlight,
+  ArchitectureTabs,
+  ComparisonTable,
+  SecurityGrid,
+  EditorialFAQ,
+  ReleaseNotesCard,
+  FinalCTA,
+  EditorialFooter,
+} from './EditorialSections';
 
 interface LandingPageProps {
   onNavigate: (path: string) => void;
@@ -32,39 +30,31 @@ export function LandingPage({ onNavigate }: LandingPageProps) {
   }, []);
 
   return (
-    <div className="probare-landing min-h-screen flex flex-col bg-bg selection:bg-white/20 selection:text-white relative z-0">
-      <div
-        className="fixed inset-0 z-[-2] pointer-events-none opacity-50 mix-blend-screen"
-        style={{ maskImage: 'linear-gradient(to bottom, transparent, black 20%, black 80%, transparent)' }}
+    <div className="probare-landing min-h-screen flex flex-col">
+      <a
+        href="#landing-main"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:rounded-md focus:bg-[#14213d] focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-white"
       >
-        <OceanBackground />
-      </div>
+        Skip to main content
+      </a>
 
-      <div className="fixed inset-0 z-[-1] overflow-hidden pointer-events-none">
-        <div className="ambient-orb ambient-orb-1 opacity-50" />
-        <div className="ambient-orb ambient-orb-2 opacity-50" />
-      </div>
+      <EditorialHeader onNavigate={onNavigate} />
 
-      <div className="bg-noise" />
-
-      <Header onNavigate={onNavigate} />
-      <main className="flex-1 w-full relative z-10">
-        <Hero onNavigate={onNavigate} />
-        <Reveal delay={100}><Problem /></Reveal>
-        <Reveal delay={100}><Lifecycle /></Reveal>
-        <Reveal delay={100}><WorksOffline /></Reveal>
-        <Reveal delay={100}><SLA /></Reveal>
-        <Reveal delay={100}><Roles /></Reveal>
-        <Reveal delay={100}><Trio /></Reveal>
-        <Reveal delay={100}><AIAssist /></Reveal>
-        <Reveal delay={100}><Insight /></Reveal>
-        <Reveal delay={100}><Trust /></Reveal>
-        <Reveal delay={100}><Download /></Reveal>
-        <Reveal delay={100}><WebApp onNavigate={onNavigate} /></Reveal>
-        <Reveal delay={100}><ReleaseNotes /></Reveal>
-        <Reveal delay={100}><FAQ /></Reveal>
+      <main id="landing-main" className="flex-1 w-full">
+        <EditorialHero onNavigate={onNavigate} />
+        <MetricsStrip />
+        <HowItWorks />
+        <FeatureDeepDives />
+        <PlatformSpotlight onNavigate={onNavigate} />
+        <ArchitectureTabs />
+        <ComparisonTable />
+        <SecurityGrid />
+        <EditorialFAQ />
+        <ReleaseNotesCard />
+        <FinalCTA onNavigate={onNavigate} />
       </main>
-      <Footer onNavigate={onNavigate} />
+
+      <EditorialFooter onNavigate={onNavigate} />
       <Analytics />
     </div>
   );
