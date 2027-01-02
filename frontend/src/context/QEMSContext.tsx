@@ -398,7 +398,7 @@ function ProjectProvider({ children, ...workspace }: React.PropsWithChildren<Wor
   const bulkAssign = async (errorIds: string[], newOwner: string) => {
     try {
       await bulkApi.submitAssignJob(errorIds, newOwner);
-      addToast({ type: 'success', title: 'Bulk Assignment Complete', description: 'Background job queued successfully.' });
+      addToast({ type: 'success', title: 'Bulk Assignment Queued', description: 'Background job queued successfully.' });
       queryClient.invalidateQueries({ queryKey: [...scopeKey, 'events'] });
     } catch (err: any) {
       addToast({ type: 'error', title: 'Bulk Assignment Failed', description: err?.response?.data?.detail || err.message });
@@ -408,7 +408,7 @@ function ProjectProvider({ children, ...workspace }: React.PropsWithChildren<Wor
   const bulkUpdateStatus = async (errorIds: string[], newStatus: QualityStatus) => {
     try {
       await bulkApi.submitStatusUpdateJob(errorIds, newStatus);
-      addToast({ type: 'success', title: 'Bulk Status Update Complete', description: 'Background job queued successfully.' });
+      addToast({ type: 'success', title: 'Bulk Status Update Queued', description: 'Background job queued successfully.' });
       queryClient.invalidateQueries({ queryKey: [...scopeKey, 'events'] });
     } catch (err: any) {
       addToast({ type: 'error', title: 'Bulk Status Failed', description: err?.response?.data?.detail || err.message });

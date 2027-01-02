@@ -208,6 +208,7 @@ class SLAService:
             if elapsed >= policy.duration_minutes and clock.status != "breached":
                 clock.status = "breached"
                 clock.breached_at = now
+                clock.breach_pending = True
                 
                 # 3. Trigger Escalations
                 if policy.escalation_matrix_id:

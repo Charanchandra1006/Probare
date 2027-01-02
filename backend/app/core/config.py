@@ -1,5 +1,5 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from pydantic import AnyHttpUrl, computed_field, model_validator
+from pydantic import Field, AnyHttpUrl, computed_field, model_validator
 from typing import List, Literal
 from ipaddress import ip_address
 from urllib.parse import urlsplit
@@ -76,7 +76,7 @@ class Settings(BaseSettings):
     MS_GRAPH_WEBHOOK_SECRET: str | None = None
     TEAMS_WEBHOOK_URL: str | None = None
     
-    SLA_CHECK_INTERVAL_SECONDS: int = 60
+    SLA_CHECK_INTERVAL_SECONDS: int = Field(60, ge=10, le=86400)
 
     # Traffic protection, rate limiting, and resilience
     RATE_LIMIT_ENABLED: bool = True
@@ -97,10 +97,12 @@ class Settings(BaseSettings):
     INSTANCE_ID: str | None = None
 
     # Database connection pool tuning for multi-replica / load-balanced deployments
-    DB_POOL_SIZE: int = 20
-    DB_MAX_OVERFLOW: int = 10
-    DB_POOL_TIMEOUT: int = 30
-    DB_POOL_RECYCLE: int = 1800
+    DB_CONNECT_SECONDS: int = Field(5, ge=1, le=30)
+    DB_STATEMENT_SECONDS: int = Field(30, ge=1, le=300)
+    DB_POOL_SIZE: int = Field(20, ge=1, le=100)
+    DB_MAX_OVERFLOW: int = Field(10, ge=0, le=100)
+    DB_POOL_TIMEOUT: int = Field(30, ge=1, le=120)
+    DB_POOL_RECYCLE: int = Field(1800, ge=30, le=86400)
     DB_POOL_PRE_PING: bool = True
 
     @computed_field

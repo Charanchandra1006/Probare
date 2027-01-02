@@ -186,7 +186,7 @@ async def store(monkeypatch):
     return captured, adapter
 
 
-async def test_export_oracle(client, security_data, db_session, store):
+async def test_export_oracle(TestingSessionLocal, client, security_data, db_session, store):
     actor, project = security_data["u_qa"], security_data["p_a"]
     await db_session.execute(update(ProjectMember).filter_by(project_id=project.id, user_id=actor.id)
                              .values(role="Quality Governance"))
@@ -227,6 +227,9 @@ async def test_export_oracle(client, security_data, db_session, store):
         result = await client.post(template+"/run", headers=auth,json={"export_format":fmt})
         assert result.status_code == 202
         rid = result.json()["id"]
+        from app.workers.jobs import run_one
+        assert result.json()["status"] == "pending"
+        assert await run_one(TestingSessionLocal, ReportRun, rid)
         status = await client.get(url+"/runs/"+rid,headers=auth)
         assert status.json()["status"] == "completed" and status.json()["storage_key"] is None
         run = await db_session.get(ReportRun, rid)
@@ -311,7 +314,7 @@ async def test_schedule(client, scope, db_session, store, revoke):
     assert (await client.get(path,headers=headers(creator))).status_code == 403
 
 
-async def test_bulk_id_export(client, security_data, db_session):
+async def test_bulk_id_export(TestingSessionLocal, client, security_data, db_session):
     from app.models.integration import BulkOperationItem
     from app.api.v1.routers.bulk import get_bulk_service
     event, qa, employee = (security_data[k] for k in ("e1", "u_qa", "u_emp1"))
@@ -320,6 +323,9 @@ async def test_bulk_id_export(client, security_data, db_session):
     assert (await client.post(url, headers=headers(employee), json=payload)).status_code == 403
     res = await client.post(url, headers=headers(qa), json=payload)
     assert res.status_code == 202 and res.json()["total_count"] == 1
+    from app.workers.jobs import run_one, BulkOperationJob
+    assert res.json()["status"] == "pending"
+    assert await run_one(TestingSessionLocal, BulkOperationJob, res.json()["id"])
     path = url+res.json()["id"]
     assert (await client.get(path,headers=headers(qa))).json()["status"] == "completed"
     assert (await client.get(path+"/items",headers=headers(qa))).json() == [

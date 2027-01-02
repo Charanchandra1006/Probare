@@ -246,6 +246,7 @@ class SLAClock(Base, UUIDMixin, TimestampMixin, ProjectMixin):
     paused_intervals = Column(JSONB, nullable=False, default=list) # [{start, end, reason}]
     elapsed_minutes = Column(Integer, nullable=False, default=0)
     status = Column(String(50), nullable=False, default="running") # 'running' | 'paused' | 'breached' | 'completed'
+    breach_pending = Column(Boolean, nullable=True)
     breached_at = Column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (

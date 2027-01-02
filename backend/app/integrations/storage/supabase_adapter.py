@@ -213,6 +213,21 @@ class _ReportStorage:
                 raise RuntimeError("Report upload failed")
         return object_name
 
+    async def matches(self, object_name, expected):
+        """Only reconcile identical bytes from this verified private destination."""
+        async with httpx.AsyncClient(headers=self._headers, timeout=15, follow_redirects=False,
+                                     trust_env=False) as client:
+            await self._verify(client, object_name)
+            async with client.stream("GET", self.destination + "/" + object_name) as response:
+                if response.status_code != 200:
+                    return False
+                offset = 0
+                async for chunk in response.aiter_bytes(65536):
+                    if expected[offset:offset + len(chunk)] != chunk:
+                        return False
+                    offset += len(chunk)
+                return offset == len(expected)
+
     async def generate_presigned_url(self, object_name, expiration_seconds):
         if expiration_seconds != 60:
             raise RuntimeError("Invalid report lifetime")

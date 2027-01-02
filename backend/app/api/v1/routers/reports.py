@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 import io
 from pydantic import BaseModel
@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps.auth import require_permissions
 from app.schemas.auth import AuthContext
-from app.core.database import get_db, AsyncSessionLocal
+from app.core.database import get_db
 from app.services.reporting_service import ReportingService
 
 
@@ -61,11 +61,6 @@ def get_reporting_service(db: AsyncSession = Depends(get_db)) -> ReportingServic
     return ReportingService(db)
 
 # ---------------------------------------------------------------------------
-async def _process(run_id):
-    async with AsyncSessionLocal() as db:
-        await ReportingService(db).process_report_run(run_id)
-
-
 def _public(run):
     return ReportRunResponse(id=run.id, template_id=run.template_id, status=run.status,
         export_format=run.export_format, error_detail="Report unavailable" if run.status == "failed" else None)
@@ -141,7 +136,6 @@ async def trigger_report_run(
     project_id: str,
     template_id: str,
     req: ReportRunTrigger,
-    background_tasks: BackgroundTasks,
     auth: AuthContext = Depends(require_permissions(["EXPORT"])),
     service: ReportingService = Depends(get_reporting_service)
 ):
@@ -155,8 +149,6 @@ async def trigger_report_run(
             triggered_by=auth.qems_user_id,
             export_format=req.export_format
         )
-        # Process in background
-        background_tasks.add_task(_process, run.id)
         return _public(run)
     except ValueError:
         raise HTTPException(status_code=404, detail="Report unavailable") from None

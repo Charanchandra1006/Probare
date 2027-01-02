@@ -1,4 +1,5 @@
 import logging
+import random
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -61,6 +62,6 @@ class InboxWorker:
                     event.status = "FAILED"
                 else:
                     backoff_seconds = min(3600, 60 * (2 ** (event.retry_count - 1)))
-                    event.next_attempt_at = current_time + timedelta(seconds=backoff_seconds)
+                    event.next_attempt_at = current_time + timedelta(seconds=backoff_seconds + random.uniform(0, 10))
 
         logger.info("Inbox processing cycle complete.")

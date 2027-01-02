@@ -29,6 +29,8 @@
 !alembic/versions/l2a3b4c5d6e7_derived.py
 !alembic/versions/m3a4b5c6d7e8_graph.py
 !alembic/versions/n4b5c6d7e8f9_atomic.py
+!alembic/versions/o5c6d7e8f9a0_jobs.py
+!app/workers/jobs.py
 !app/api/deps/auth.py
 !app/api/deps/idempotency.py
 !app/api/deps/rate_limiter.py

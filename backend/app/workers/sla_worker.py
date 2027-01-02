@@ -32,7 +32,7 @@ class SLAWorker:
         # Scheduler sessions disable autoflush. Read this cycle's breaches.
         await session.flush()
         # After processing clocks, fan out SLA notifications for newly breached clocks
-        breached_stmt = select(SLAClock).filter_by(status="breached", tenant_id=tenant_id)
+        breached_stmt = select(SLAClock).filter_by(status="breached", tenant_id=tenant_id, breach_pending=True).limit(50).with_for_update(skip_locked=True)
         clocks = (await session.execute(breached_stmt)).scalars().all()
         
         for clock in clocks:
@@ -58,8 +58,10 @@ class SLAWorker:
                         "owner_id": event.owner_id
                     }
                 )
-            except Exception as e:
+                clock.breach_pending = False
+            except Exception:
                 logger.error("notification_failed")
+                raise
 
         # Commit all changes from the cycle
         # (Session is committed by the calling scheduler job wrapper)

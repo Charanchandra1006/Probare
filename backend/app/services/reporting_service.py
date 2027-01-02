@@ -337,7 +337,7 @@ class ReportingService:
                 unavailable()
         run = ReportRun(id=str(uuid.uuid4()), tenant_id=tenant_id, template_id=template_id,
                         triggered_by=triggered_by, trigger_type=trigger_type,
-                        status="pending", export_format=export_format)
+                        status="pending", attempts=0, export_format=export_format)
         run.scope = provenance(run, template)
         self.db.add(run)
         await self.db.commit()
@@ -371,7 +371,7 @@ class ReportingService:
         return path, data.encode("utf-8"), mime, len(rows)
 
     async def process_report_run(self, run_id):
-        stmt = select(ReportRun).filter_by(id=run_id, status="pending").with_for_update()
+        stmt = select(ReportRun).filter_by(id=run_id, status="pending", attempts=0).with_for_update()
         run = await self.db.scalar(stmt.execution_options(populate_existing=True))
         if not run:
             return

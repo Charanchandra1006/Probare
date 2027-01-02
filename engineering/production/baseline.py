@@ -64,6 +64,10 @@ class LocalStorage(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_HEAD(self):
+        self.send_response(200 if self.path.rstrip("/") == "/qems-evidence" else 404)
+        self.end_headers()
+
     def do_GET(self):
         self.send_response(200 if self.path == "/minio/health/live" else 404)
         self.end_headers()

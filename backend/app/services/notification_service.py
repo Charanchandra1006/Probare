@@ -5,7 +5,8 @@ from sqlalchemy.future import select
 from typing import Optional, Any, Dict, List
 import uuid
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+import random
 
 from app.models.integration import (
     Notification,
@@ -251,6 +252,7 @@ class NotificationService:
         )
         rules = (await session.execute(stmt)).scalars().all()
         
+        seen = set()
         for rule in rules:
             target_user_ids = set()
             
@@ -275,6 +277,9 @@ class NotificationService:
                 )):
                     continue
                 for channel in rule.channels:
+                    if (user_id, channel) in seen:
+                        continue
+                    seen.add((user_id, channel))
                     delivery = NotificationDelivery(
                         id=str(uuid.uuid4()),
                         tenant_id=event.tenant_id,
@@ -286,14 +291,18 @@ class NotificationService:
                     session.add(delivery)
 
     @classmethod
-    async def process_deliveries(cls, session: AsyncSession):
+    async def process_deliveries(cls, session: AsyncSession, *, batch_size=10):
         """
         Background worker entrypoint to process pending deliveries across channels.
         """
-        stmt = select(NotificationDelivery).filter_by(status="pending")
+        due = NotificationDelivery.next_attempt_at
+        stmt = (select(NotificationDelivery).filter_by(status="pending")
+                .where(due.is_(None) | (due <= datetime.now(timezone.utc)))
+                .order_by(NotificationDelivery.created_at).limit(batch_size).with_for_update(skip_locked=True)
+                .execution_options(populate_existing=True))
         deliveries = (await session.execute(stmt)).scalars().all()
         if not deliveries:
-            return
+            return 0
 
         event_ids = list({d.notification_event_id for d in deliveries})
         user_ids = list({d.recipient_user_id for d in deliveries})
@@ -318,7 +327,8 @@ class NotificationService:
         for delivery in deliveries:
             notif_event = events_map.get(delivery.notification_event_id)
             recipient = users_map.get(delivery.recipient_user_id)
-            if (not recipient or not notif_event or notif_event.tenant_id != delivery.tenant_id
+            if (not recipient or recipient.tenant_id != delivery.tenant_id
+                    or not notif_event or notif_event.tenant_id != delivery.tenant_id
                     or notif_event.entity_type not in ("quality_error", "QualityEvent")
                     or not await session.scalar(visible_event_ids(delivery.tenant_id, recipient.id).where(
                         QualityEvent.id == notif_event.entity_id
@@ -358,8 +368,11 @@ class NotificationService:
             except Exception:
                 logger.error("Failed to deliver notification")
                 delivery.attempt_count += 1
+                delivery.next_attempt_at = now + timedelta(
+                    seconds=30 * 2 ** min(delivery.attempt_count, 3) + random.uniform(0, 10))
                 if delivery.attempt_count >= 3:
                     delivery.status = "failed"
+        return len(deliveries)
 
 
 async def send_email_background_task(email_payload: Dict[str, Any]) -> None:

@@ -9,6 +9,7 @@ from sqlalchemy.future import select
 
 from app.models.integration import BulkOperationJob, BulkOperationItem
 from app.models.quality import QualityEvent
+from app.domain.exceptions import QEMSBusinessError
 from app.services.audit_service import AuditService
 from app.services.workflow_service import WorkflowService
 
@@ -72,7 +73,7 @@ class BulkService:
             filter_criteria=filter_criteria,
             operation_payload=operation_payload,
             total_count=len(target_ids),
-            status="pending"
+            status="pending", attempts=0
         )
         self.db.add(job)
         await self.db.flush()  # Items reference a job without an ORM relationship.
@@ -97,22 +98,18 @@ class BulkService:
         return job
 
     async def process_job(self, job_id: str):
-        """
-        Processes a bulk job. In production, this would be picked up by a Celery worker.
-        For now, we run it inline or via BackgroundTasks.
-        """
-        # We need a new session context if run in background, but assuming caller provides self.db
-        stmt = select(BulkOperationJob).filter_by(id=job_id).with_for_update().execution_options(populate_existing=True)
-        job = (await self.db.execute(stmt)).scalars().first()
-        
-        if not job or job.status != "pending":
-            return
-            
-        job.status = "running"
-        job.started_at = datetime.now(timezone.utc)
-        await self.db.commit()
-        
-        items_stmt = select(BulkOperationItem).filter_by(job_id=job_id, tenant_id=job.tenant_id)
+        """Explicit single-session execution for callers holding a pending row."""
+        job = await self.db.scalar(select(BulkOperationJob).filter_by(id=job_id, status="pending")
+                                   .with_for_update().execution_options(populate_existing=True))
+        if job and job.attempts == 0:
+            job.started_at = datetime.now(timezone.utc)
+            await self.process_batch(job, limit=None)
+            await self.db.commit()
+
+    async def process_batch(self, job, limit=25):
+        """Caller holds the job lock through the item, audit and counter commit."""
+        items_stmt = (select(BulkOperationItem).filter_by(job_id=job.id, tenant_id=job.tenant_id,
+                      success=False, error_detail=None).order_by(BulkOperationItem.id).limit(limit))
         items = (await self.db.execute(items_stmt)).scalars().all()
         
         capability = "EXPORT" if job.operation_type == "export" else "EDIT_QUALITY_EVENT"
@@ -122,7 +119,6 @@ class BulkService:
             except HTTPException:
                 job.status = "failed"
                 job.completed_at = datetime.now(timezone.utc)
-                await self.db.commit()
                 return
             event = await self.db.scalar(select(QualityEvent).where(
                 QualityEvent.id == item.entity_id, event_scope(job.tenant_id, job.project_id, job.submitted_by, role)
@@ -189,14 +185,18 @@ class BulkService:
                             new_value=new_val
                         )
                 job.success_count += 1
-            except Exception:
+            except (HTTPException, ValueError, QEMSBusinessError):
                 item.success = False
                 item.error_detail = "Operation denied or failed"
                 job.failure_count += 1
                 
             job.processed_count += 1
-            # Commit periodically or per item
-            await self.db.commit()
+        if job.processed_count < job.total_count:
+            if not items:
+                raise RuntimeError("Incomplete item ledger")
+            job.status = "pending"
+            job.attempts = 0
+            return
 
         job.completed_at = datetime.now(timezone.utc)
         if job.failure_count == 0:
@@ -205,5 +205,3 @@ class BulkService:
             job.status = "failed"
         else:
             job.status = "partial"
-            
-        await self.db.commit()

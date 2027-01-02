@@ -431,7 +431,7 @@ async def test_tenant_foreign_bindings(client, scope, db_session):
     assert (await client.get(f"{PROJECTS}/{project.id}/users", headers=auth)).status_code == 403
 
 
-async def test_bulk_mounted_scope(client, security_data):
+async def test_bulk_mounted_scope(TestingSessionLocal, client, security_data):
     event, qa, owner = security_data["e1"], security_data["u_qa"], security_data["u_emp2"]
     url = f"{PROJECTS}/{event.project_id}/bulk/"
     body = {"operation_type": "assign", "filter_criteria": {"ids": [event.id]},
@@ -439,6 +439,9 @@ async def test_bulk_mounted_scope(client, security_data):
     assert (await client.post(url, headers=headers(owner), json=body)).status_code == 403
     result = await client.post(url, headers=headers(qa), json=body)
     assert result.status_code == 202
+    from app.workers.jobs import run_one, BulkOperationJob
+    assert result.json()["status"] == "pending"
+    assert await run_one(TestingSessionLocal, BulkOperationJob, result.json()["id"])
     job = await client.get(url + result.json()["id"], headers=headers(qa))
     assert job.json()["status"] == "completed"
     body["operation_payload"]["assignee_id"] = security_data["u_other"].id

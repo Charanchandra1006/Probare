@@ -81,13 +81,15 @@ async function main() {
         const row = {id:"row-"+project,title:"record-"+who+project,version:window.rowVersion||1,status:"Logged",employee_id:"local-"+who};
         data = config.method==="get" ? [row] : row;
       } else if (u==="/notifications") data=[{id:"note",title:"note-"+who+config.params.project_id,message:"inert"}];
+      const bulk = u.endsWith("/bulk/") && config.method==="post";
+      if (bulk) data={id:"inert-job",status:"pending",total_count:1,processed_count:0};
       if (u.endsWith("/evidence/doc/download")) data={download_url:window.objectUrl};
       if (u.endsWith("/rag/advise")) data={grounded:true,summary:"synthetic advice",
         rag_metrics:{},recommended_five_whys:["first","second","third"],probable_root_causes:[],
         preventive_solutions:[],corrective_actions:[],citations:[]};
       if (window.hold?.(config)) await new Promise(resolve=>window.release.push(resolve));
       if (window.deny?.(config)) throw {config,response:{status:window.code,data:{}}};
-      return {data,status:200,headers:{},config};
+      return {data,status:bulk ? 202 : 200,headers:{},config};
     };
     window.release=[];
   }
@@ -114,6 +116,13 @@ async function main() {
     const focus = () => dispatchEvent(new Event("focus"));
     step(1);
     await wait(()=>ready("one","A"));
+    await workspace.bulkAssign(["row-A"],"local-one");
+    await wait(()=>text().includes("Bulk Assignment Queued"));
+    await workspace.bulkUpdateStatus(["row-A"],"Under Review");
+    await wait(()=>text().includes("Bulk Status Update Queued"));
+    check(!text().includes("Bulk Assignment Complete") && !text().includes("Bulk Status Update Complete"));
+    check(workspace.events[0]?.status==="Logged");
+    check(calls.filter(call=>call.u.endsWith("/bulk/")).length===2);
     check(text().includes("Administration") && text().includes("person-one"));
     step(16);
     const eventKey={queryKey:[...workspace.scopeKey,"events"]};

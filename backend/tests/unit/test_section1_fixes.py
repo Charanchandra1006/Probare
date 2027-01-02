@@ -65,7 +65,7 @@ async def test_notification_process_deliveries_dispatches_email_and_in_app():
         entity_id="qe-1",
         payload={"title": "Defect QE-1", "body": "Please review."},
     )
-    user = SimpleNamespace(id="u-1", email="real.user@gmail.com", name="Anumita")
+    user = SimpleNamespace(id="u-1", tenant_id="t-1", email="person@example.invalid", name="Fixture")
     d_in_app = NotificationDelivery(
         id="d-1",
         tenant_id="t-1",

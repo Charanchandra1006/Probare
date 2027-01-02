@@ -204,13 +204,67 @@ def configure_atomic():
                 await conn.close()
 
         lab.verify = verify
+    durable = "--durable" in sys.argv
+    if durable:
+        harness.BASE = "6f334feb6a0bfbc6c4ecafa083e38ea9e67e5869"
+        harness.require(harness.git("rev-parse", "--verify", harness.BASE + "^{commit}").decode().strip()
+                        == harness.BASE, "missing Phase 4 base")
+        harness.TEST = "backend/tests/services/test_durable.py"
+        harness.SELECT["durable"] = "test_durable.py"
+        lab.HEAD, lab.PRIOR = "n4b5c6d7e8f9", "m3a4b5c6d7e8"
+        if "--base" not in sys.argv:
+            lab.HEAD, lab.PRIOR = "o5c6d7e8f9a0", lab.HEAD
+
+            async def verify_jobs(private, name, expected=None, marker=False):
+                await previous(private, name, expected, marker)
+                if expected != lab.PRIOR and not marker:
+                    return
+                conn = await lab.connect(private, name)
+                try:
+                    if expected == lab.PRIOR:
+                        await conn.execute("""
+                            INSERT INTO users(id,name,email,tenant_id)
+                            VALUES ('legacy-user','Synthetic','held@example.invalid','p0-prior');
+                            INSERT INTO bulk_operation_jobs(id,tenant_id,operation_type,submitted_by,
+                                filter_criteria,operation_payload,total_count,processed_count,success_count,failure_count,status)
+                            VALUES ('held','p0-prior','export','legacy-user','{}','{}',2,1,1,0,'running');
+                        """)
+                    else:
+                        harness.require(await conn.fetchval("""
+                            SELECT count(*) FROM bulk_operation_jobs WHERE id='held' AND attempts IS NULL
+                            AND claim_token IS NULL AND claim_after IS NULL AND processed_count=1 AND status='running'
+                        """) == 1, "legacy job changed")
+                finally:
+                    await conn.close()
+
+            lab.verify = verify_jobs
     harness.SELECT["atomic"] = "test_atomic.py"
 
     class Comparison(harness.Results):
+        def pytest_runtest_logreport(self, report):
+            super().pytest_runtest_logreport(report)
+            if durable and report.when == "call":
+                for label, value in report.user_properties:
+                    if label in ("pool_wait_ms", "max_connections", "probe_ms", "job_ms", "direct_ms", "durable_ms", "exhausted_seconds", "slow_seconds", "recovered_seconds") and type(value) in (float, int):
+                        self.counts[label] = value
+
         def pytest_sessionfinish(self, session, exitstatus):
             import hashlib
             super().pytest_sessionfinish(session, exitstatus)
-            ids = [item.nodeid for item in session.items if not item.nodeid.startswith("tests/services/test_atomic.py::")]
+            prior = [item.nodeid for item in session.items
+                     if not durable or not item.nodeid.startswith("tests/services/test_durable.py::")]
+            if durable:
+                self.counts["prior_ids"] = hashlib.sha256(json.dumps(sorted(prior)).encode()).hexdigest()
+                expected = sorted((node, phase, "passed") for node in prior for phase in ("setup", "call", "teardown"))
+                if not session.config.option.keyword and (
+                    len(prior) != 333 or sorted(self.original) != expected
+                    or self.counts["prior_ids"] != "357115cfb05bde142aaa78ac335fb6abe2d5460a95b282601cfb0a8cfe040d4c"
+                ):
+                    session.exitstatus = 1
+                self.counts["prior_outcomes"] = self.counts["original_cases_sha256"]
+                self.original = [r for r in self.original if not r[0].startswith("tests/services/test_atomic.py::")]
+                super().pytest_sessionfinish(session, exitstatus)
+            ids = [node for node in prior if not node.startswith("tests/services/test_atomic.py::")]
             digest = hashlib.sha256(json.dumps(sorted(ids)).encode()).hexdigest()
             self.counts["base_ids"] = digest
             if not session.config.option.keyword and (
@@ -381,7 +435,7 @@ def snapshot(work, base, selection):
             (work / matrix).write_bytes(harness.git("show", harness.BASE + ":" + matrix.as_posix()))
         return original(work, base, selection)
     extras = set(harness.git("ls-files", "-o", "--exclude-standard", "--", *harness.PATHS).decode().splitlines())
-    harness.require(extras <= {harness.TEST, *({"backend/alembic/versions/n4b5c6d7e8f9_atomic.py", "backend/app/services/idempotency.py"} if "--atomic" in sys.argv else set()), *({"backend/app/release.py"} if harness.TEST.endswith("test_platform.py") else set()), "backend/app/services/graph_inbox.py", "backend/alembic/versions/m3a4b5c6d7e8_graph.py", "backend/app/services/access_policy.py",
+    harness.require(extras <= {harness.TEST, *({"backend/alembic/versions/o5c6d7e8f9a0_jobs.py", "backend/app/workers/jobs.py"} if "--durable" in sys.argv else set()), *({"backend/alembic/versions/n4b5c6d7e8f9_atomic.py", "backend/app/services/idempotency.py"} if "--atomic" in sys.argv else set()), *({"backend/app/release.py"} if harness.TEST.endswith("test_platform.py") else set()), "backend/app/services/graph_inbox.py", "backend/alembic/versions/m3a4b5c6d7e8_graph.py", "backend/app/services/access_policy.py",
                                "backend/alembic/versions/l2a3b4c5d6e7_derived.py",
                                "backend/app/services/identity.py", "backend/app/services/tokens.py",
                                "backend/alembic/versions/k1f2a3b4c5d6_identity.py"}, "review extra sources")
@@ -399,6 +453,12 @@ def snapshot(work, base, selection):
         dest = work / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(data)
+    if "--durable" in sys.argv:
+        import hashlib
+        manifest = {rel: hashlib.sha256((work / rel).read_bytes()).hexdigest()
+                    for rel in paths.decode().splitlines()}
+        target = harness.ROOT / ".venv" / ("p4-" + selection + "-manifest.json")
+        target.write_text(json.dumps(manifest, sort_keys=True), encoding="utf8")
     print("Compiled", count, "Python files", flush=True)
 
 
@@ -424,7 +484,10 @@ def main():
     mode.add_argument("--client", action="store_true")
     parser.add_argument("--quality", action="store_true")
     parser.add_argument("--atomic", action="store_true")
+    parser.add_argument("--durable", action="store_true")
     args = parser.parse_args()
+    if args.durable and not (args.atomic and args.platform):
+        parser.error("--durable requires --platform --atomic")
     if args.quality and not args.platform:
         parser.error("--quality requires --platform")
     lab = harness.lab
@@ -435,6 +498,8 @@ def main():
         venv = ".venv/phase2a-clean"
     if args.atomic and Path(sys.prefix) == lab.ROOT / ".venv/phase3-clean":
         venv = ".venv/phase3-clean"
+    if args.durable and Path(sys.prefix) == lab.ROOT / ".venv/phase4-clean":
+        venv = ".venv/phase4-clean"
     if args.derived:
         venv = ".venv/phase1b-derived"
     harness.require(os.name == "nt" and Path(sys.prefix) == lab.ROOT / venv
@@ -459,6 +524,8 @@ def main():
                     worker.append("--base")
             if args.atomic:
                 worker.append("--atomic")
+            if args.durable:
+                worker.append("--durable")
             if args.quality:
                 worker.append("--quality")
             result = subprocess.run([sys.executable, "-I", *worker],

@@ -1,4 +1,5 @@
 import logging
+import random
 import json
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -11,12 +12,11 @@ logger = logging.getLogger(__name__)
 class OutboxWorker:
     MAX_RETRIES = 5
 
-    async def process_outbox_queue(self, session: AsyncSession, worker_id: str = "worker-1") -> None:
+    async def process_outbox_queue(self, session: AsyncSession, worker_id: str = "worker-1", *, batch_size=50) -> int:
         """
         Process the outbox queue safely using SKIP LOCKED to support concurrency.
         """
         logger.info("Starting outbox processing cycle...")
-        batch_size = 50
         current_time = datetime.now(timezone.utc)
         
         # 1. Claim records
@@ -32,11 +32,11 @@ class OutboxWorker:
             .with_for_update(skip_locked=True)
         )
         
-        result = await session.execute(stmt)
+        result = await session.execute(stmt.execution_options(populate_existing=True))
         events = result.scalars().all()
         
         if not events:
-            return
+            return 0
             
         logger.info(f"Claimed {len(events)} outbox events for processing.")
         
@@ -113,7 +113,7 @@ class OutboxWorker:
                 else:
                     # Exponential backoff (e.g. 2^retry_count minutes)
                     backoff_minutes = 2 ** event.retry_count
-                    event.next_attempt_at = datetime.now(timezone.utc) + timedelta(minutes=backoff_minutes)
+                    event.next_attempt_at = datetime.now(timezone.utc) + timedelta(minutes=backoff_minutes, seconds=random.uniform(0, 10))
                     
             # Clear lock
             event.locked_at = None
@@ -121,3 +121,4 @@ class OutboxWorker:
 
         # Session commit is expected to be handled by the caller wrapper
         logger.info("Outbox processing cycle complete.")
+        return len(events)

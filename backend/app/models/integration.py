@@ -340,6 +340,7 @@ class NotificationDelivery(Base, UUIDMixin, TimestampMixin, TenantMixin):
     recipient_user_id = Column(String(36), ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
     channel = Column(String(50), nullable=False)
     status = Column(String(50), nullable=False, default="pending") # 'pending'|'sent'|'failed'|'queued_offline'
+    next_attempt_at = Column(DateTime(timezone=True), nullable=True)
     attempt_count = Column(Integer, nullable=False, default=0)
     sent_at = Column(DateTime(timezone=True), nullable=True)
 
@@ -353,6 +354,9 @@ class BulkOperationJob(Base, UUIDMixin, TimestampMixin, TenantMixin):
     Tracks overall status; individual results live in BulkOperationItem.
     """
     __tablename__ = "bulk_operation_jobs"
+    attempts = Column(Integer, nullable=True)
+    claim_token = Column(String(36), nullable=True)
+    claim_after = Column(DateTime(timezone=True), nullable=True)
     project_id = Column(String(36), nullable=True, index=True)
     operation_type = Column(String(50), nullable=False, index=True) # 'status_update'|'assign'|'export'
     submitted_by = Column(String(36), ForeignKey('users.id', ondelete='RESTRICT'), nullable=False)
@@ -409,6 +413,9 @@ class ReportRun(Base, UUIDMixin, TimestampMixin, TenantMixin):
     Tracks each execution of a ReportTemplate — on-demand or scheduled.
     """
     __tablename__ = "report_runs"
+    attempts = Column(Integer, nullable=True)
+    claim_token = Column(String(36), nullable=True)
+    claim_after = Column(DateTime(timezone=True), nullable=True)
     scope = Column(JSONB, nullable=True)
     template_id = Column(String(36), ForeignKey('report_templates.id', ondelete='CASCADE'), nullable=False, index=True)
     triggered_by = Column(String(36), ForeignKey('users.id', ondelete='SET NULL'), nullable=True)  # null for scheduled

@@ -1,3 +1,4 @@
+import sys
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 from sqlalchemy.engine.url import make_url
 from typing import AsyncGenerator, Tuple, Dict, Any
@@ -21,6 +22,14 @@ def get_engine_config() -> Tuple[Any, Dict[str, Any]]:
     return clean_url, connect_args
 
 db_url, db_connect_args = get_engine_config()
+
+# The one-shot release process has its own migration time budget.
+if getattr(getattr(sys.modules["__main__"], "__spec__", None), "name", None) != "app.release":
+    db_connect_args.update(
+        timeout=settings.DB_CONNECT_SECONDS,
+        command_timeout=settings.DB_STATEMENT_SECONDS + 5,
+        server_settings={"statement_timeout": str(settings.DB_STATEMENT_SECONDS * 1000)},
+    )
 
 engine = create_async_engine(
     db_url,
