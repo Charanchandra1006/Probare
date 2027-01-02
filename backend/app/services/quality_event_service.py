@@ -1,8 +1,7 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Any, Dict, Optional
 from datetime import datetime, timezone
-import re
-import secrets
+from sqlalchemy import text
 import uuid
 
 from app.models.quality import QualityEvent
@@ -23,7 +22,7 @@ class QualityEventService:
         event_id: str, 
         tenant_id: str = None, 
         project_id: str = None,
-        auth_context: AuthContext = None
+        auth_context: AuthContext = None, *, lock: bool = False
     ) -> Optional[QualityEvent]:
         from sqlalchemy import select
         if not tenant_id or not project_id:
@@ -34,6 +33,8 @@ class QualityEventService:
         actor = auth_context.qems_user_id
         role = await project_role(session, tenant_id, actor, project_id, "VIEW_QUALITY_EVENT")
         stmt = stmt.where(event_scope(tenant_id, project_id, actor, role))
+        if lock:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
         return await session.scalar(stmt)
 
     async def list_events(
@@ -118,15 +119,7 @@ class QualityEventService:
 
     async def next_event_number(self, session: AsyncSession) -> str:
         """Generate the next sequential human-readable event number (e.g., QE-10001)."""
-        from sqlalchemy.future import select
-        res = await session.execute(select(QualityEvent.event_number))
-        max_num = 10000
-        for raw in res.scalars().all():
-            if raw:
-                m = re.fullmatch(r"QE-(\d+)", raw.strip())
-                if m:
-                    max_num = max(max_num, int(m.group(1)))
-        return f"QE-{max_num + 1}"
+        return await session.scalar(text("SELECT 'QE-' || allocate_readable_code('QE')::text"))
 
     def create_event(
         self,
@@ -153,12 +146,11 @@ class QualityEventService:
         event_number: Optional[str] = None,
     ) -> QualityEvent:
         """Create a new QualityEvent. No SLA calculation until Logged state."""
-        resolved_number = event_number or f"QE-{10000 + secrets.randbelow(90000)}"
         
         event = self.repository.create_obj(
             tenant_id=tenant_id,
             project_id=project_id,
-            event_number=resolved_number,
+            event_number=event_number,
             title=title,
             description=description,
             employee_id=employee_id,

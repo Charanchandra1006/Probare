@@ -57,7 +57,11 @@ async function main() {
     window.deliver = async config => {
       const u=config.url, who=config.headers.Authorization.slice(7);
       const project = u.split("/")[2];
-      calls.push({u,who,config});
+      calls.push({u,who,config,key:config.headers["Idempotency-Key"]});
+      if (window.drop && config.method==="post") {
+        window.drop=false;
+        throw {isAxiosError:true, code:"ERR_NETWORK",config};
+      }
       let data = [];
       if (u==="/auth/me") {
         data = {qems_user_id:"local-"+who, external_subject:who,qems_tenant_id:"tenant-"+who,
@@ -74,10 +78,13 @@ async function main() {
         data = [{id:"local-"+who,project_role:roles[project],name:"person-"+who}];
       } else if (u.endsWith("/taxonomy")) data = {processes:{}};
       else if (u.endsWith("/quality-events")) {
-        const row = {id:"row-"+project,title:"record-"+who+project,status:"Logged",employee_id:"local-"+who};
+        const row = {id:"row-"+project,title:"record-"+who+project,version:window.rowVersion||1,status:"Logged",employee_id:"local-"+who};
         data = config.method==="get" ? [row] : row;
       } else if (u==="/notifications") data=[{id:"note",title:"note-"+who+config.params.project_id,message:"inert"}];
       if (u.endsWith("/evidence/doc/download")) data={download_url:window.objectUrl};
+      if (u.endsWith("/rag/advise")) data={grounded:true,summary:"synthetic advice",
+        rag_metrics:{},recommended_five_whys:["first","second","third"],probable_root_causes:[],
+        preventive_solutions:[],corrective_actions:[],citations:[]};
       if (window.hold?.(config)) await new Promise(resolve=>window.release.push(resolve));
       if (window.deny?.(config)) throw {config,response:{status:window.code,data:{}}};
       return {data,status:200,headers:{},config};
@@ -108,6 +115,93 @@ async function main() {
     step(1);
     await wait(()=>ready("one","A"));
     check(text().includes("Administration") && text().includes("person-one"));
+    step(16);
+    const eventKey={queryKey:[...workspace.scopeKey,"events"]};
+    const original=workspace.events[0];
+    workspace.setActiveSection("ROOT CAUSE");
+    const why=()=>document.querySelector('input[placeholder^="Why did"]');
+    await wait(()=>why());
+    const button=label=>[...document.querySelectorAll("main button")].find(b=>b.textContent.includes(label));
+    const setInput=(input,value)=>{
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,value);
+      input.dispatchEvent(new Event("input",{bubbles:true}));
+    };
+    const inputs=()=>[...document.querySelectorAll('input[placeholder^="Why did"]')];
+    inputs().slice(0,3).forEach((el,i)=>setInput(el,"draft "+i));
+    await pause();
+    const latest={...original,version:2,rca:{primaryCategory:"Process Gap",fiveWhys:["winner","two","three"]}};
+    cache.setQueriesData(eventKey,[latest]);
+    await wait(()=>workspace.events[0]?.version===2);
+    check(why().value==="draft 0");
+    step(17);
+    const attempts=()=>calls.filter(x=>x.u.endsWith("/rca") && x.config.method==="post");
+    button("Save & Bind").click();
+    await pause();
+    check(!attempts().length && why().value==="draft 0");
+    button("Load latest RCA").click();
+    await wait(()=>why().value==="winner");
+    step(19);
+    window.rowVersion=2;
+    workspace.setSelectedEventId(original.id);
+    workspace.setActiveSection("QUALITY EVENTS");
+    await wait(()=>button("Root Cause (RCA)"));
+    button("Root Cause (RCA)").click();
+    await wait(()=>why()?.placeholder.includes("Level"));
+    setInput(why(),"retained detail draft");
+    await pause();
+    check(why().value==="retained detail draft");
+    check(!button("Save & Bind").disabled);
+    window.rowVersion=3;
+    window.code=409;
+    window.deny=c=>c.url.endsWith("/rca");
+    button("Save & Bind").click();
+    await pause();
+    await wait(()=>attempts().length===1);
+    await wait(()=>calls.slice(calls.indexOf(attempts()[0])+1).some(x=>x.u.endsWith("/quality-events")));
+    await wait(()=>workspace.events[0]?.version===3 && button("Load latest forms"));
+    check(JSON.parse(attempts()[0].config.data).expected_version===2 && text().includes("Concurrent Modification"));
+    check(attempts().length===1 && why().value==="retained detail draft" && !text().includes("RCA Saved"));
+    check(button("Save & Bind").disabled);
+    window.deny=null;
+    window.rowVersion=1;
+    button("Load latest forms").click();
+    await wait(()=>!button("Load latest forms"));
+    step(18);
+    const other={...original,id:"other",version:7};
+    cache.setQueriesData(eventKey,[latest,other]);
+    workspace.setActiveSection("SOP ADVISOR");
+    const generate=()=>button("Generate Grounded");
+    const applyAdvice=()=>button("Apply to Event RCA");
+    await wait(()=>generate());
+    window.hold=c=>c.url.endsWith("/rag/advise");
+    generate().click();
+    await wait(()=>release.length===1);
+    const advisorPicker=document.querySelector('option[value="other"]').parentElement;
+    check(advisorPicker.value===original.id);
+    check(JSON.parse(calls.filter(x=>x.u.endsWith("/rag/advise")).at(-1).config.data).event_id===original.id);
+    advisorPicker.value=other.id;
+    advisorPicker.dispatchEvent(new Event("change",{bubbles:true}));
+    await wait(()=>workspace.selectedEventId===other.id);
+    resume();
+    await pause();
+    check(!text().includes("synthetic advice") && !applyAdvice());
+    step(20);
+    generate().click();
+    await wait(()=>applyAdvice());
+    cache.setQueriesData(eventKey,[latest,{...other,version:8}]);
+    await wait(()=>workspace.events[1]?.version===8 && !applyAdvice());
+    check(attempts().length===1);
+    generate().click();
+    await wait(()=>applyAdvice());
+    applyAdvice().click();
+    await wait(()=>attempts().length===2);
+    check(attempts()[1].u.endsWith("/other/rca") && JSON.parse(attempts()[1].config.data).expected_version===8);
+    await pause();
+    workspace.setSelectedEventId(null);
+    cache.setQueriesData(eventKey,[original]);
+    workspace.setActiveSection("COMMAND CENTER");
+    await wait(()=>workspace.activeSection==="COMMAND CENTER");
+    step(1);
     // Exercise Chromium FileLists without touching the OS clipboard or disk.
     let notices=0;
     window.qems={notifications:{show:async (...args)=>{if (!args.length) notices++;}}};
@@ -309,6 +403,21 @@ async function main() {
     check(!text().includes("private") && !text().includes("person-two"));
     const posted=calls.filter(c=>c.u.endsWith("/messages") && c.config.method==="post");
     check(posted.length===1 && posted[0].who==="two" && posted[0].u.includes("/projects/B/"));
+    step(14);
+    window.drop=true;
+    const start=calls.length;
+    await workspace.api.eventsApi.createEvent({title:"retry"});
+    await workspace.api.eventsApi.createEvent({title:"retry"});
+    const writes=calls.slice(start).filter(c=>c.config.method==="post");
+    check(writes.length===3 && writes[0].key && writes[0].key===writes[1].key &&
+          writes[0].config.data===writes[1].config.data && writes[2].key!==writes[1].key);
+    step(15);
+    window.code=409;
+    window.deny=c=>c.method==="patch";
+    const count=calls.length;
+    check(await workspace.updateQualityEvent("row-A",{title:"stale"}).then(()=>false,()=>true));
+    await wait(()=>calls.slice(count).some(c=>c.config.method==="get" && c.u.endsWith("/quality-events")));
+    check(calls.slice(count).filter(c=>c.config.method==="patch").length===1);
     document.body.textContent="pass";
     delete document.body.dataset.step;
   }

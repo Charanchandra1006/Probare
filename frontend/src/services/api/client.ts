@@ -20,9 +20,22 @@ export function createClient(owner: SessionOwner, signal: AbortSignal, denied: (
     assertCurrent();
     config.signal = signal;
     const send = axios.getAdapter(config.adapter);
-    config.adapter = request => {
+    config.adapter = async request => {
       assertCurrent();
-      return send(request);
+      try {
+        return await send(request);
+      } catch (error) {
+        // Retry only a lost response for a claimed JSON operation, with the
+        // same serialized bytes, key and still-current account/project.
+        const path = request.url || '';
+        const claimed = request.method === 'post'
+          ? /^\/projects\/[^/]+\/(bulk\/?|quality-events(\/[^/]+\/(transitions|rebuttal(\/decision)?|rca|corrective-actions|effectiveness-review))?)$/.test(path)
+          : request.method === 'patch' && /^\/projects\/[^/]+\/(quality-events|corrective-actions)\/[^/]+$/.test(path);
+        if (!claimed || !request.headers['Idempotency-Key'] || !axios.isAxiosError(error)
+            || error.response || error.code !== 'ERR_NETWORK') throw error;
+        assertCurrent();
+        return send(request);
+      }
     };
     let token: string | null;
     try {
@@ -77,7 +90,7 @@ export function createClient(owner: SessionOwner, signal: AbortSignal, denied: (
           detail: {
             type: 'warning',
             title: 'Concurrent Modification',
-            description: 'This record was modified by another user. Please refresh to see the latest version.'
+            description: 'This request conflicts with saved data. Review the refreshed record before trying again.'
           }
         }));
       } else if (status === 413) {

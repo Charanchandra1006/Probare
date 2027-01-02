@@ -50,7 +50,9 @@ def _format_session_code(s: CalibrationSession) -> str:
 
 async def next_calibration_code(db: AsyncSession) -> str:
     """Return next sequential readable calibration code (CAL-10001, CAL-10002, ...)."""
-    res = await db.execute(select(CalibrationSession.session_code))
+    # Reserve one number and return its predecessor to the existing label formatter.
+    from sqlalchemy import text
+    res = await db.execute(text("SELECT 'CAL-' || (allocate_readable_code('CAL') - 1)::text"))
     max_num = 10000
     for raw in res.scalars().all():
         if not raw:

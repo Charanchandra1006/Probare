@@ -61,6 +61,7 @@ async def update_capa(
 
     from app.services.access_policy import scoped_event
     await scoped_event(db, auth, project_id, capa.quality_event_id, "MANAGE_CORRECTIVE_ACTION")
+    await db.refresh(capa, with_for_update=True)
     result = await workflow_service.update_capa(
         session=db,
         capa=capa,

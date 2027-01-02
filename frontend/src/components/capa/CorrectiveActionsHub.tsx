@@ -28,7 +28,8 @@ export const CorrectiveActionsHub: React.FC = () => {
 
   // Create CAPA Modal state
   const [isCreateOpen, setIsCreateOpen] = useState(false);
-  const [formEventId, setFormEventId] = useState('');
+  const [reviewedEvent, setReviewedEvent] = useState<(typeof events)[number]>();
+  const formEventId = reviewedEvent?.id || '';
   const [formTitle, setFormTitle] = useState('');
   const [formType, setFormType] = useState<'Corrective' | 'Preventative'>('Corrective');
   const [formPriority, setFormPriority] = useState('HIGH');
@@ -70,7 +71,7 @@ export const CorrectiveActionsHub: React.FC = () => {
   };
 
   const openCreateModal = () => {
-    setFormEventId(events[0]?.id || '');
+    setReviewedEvent(events[0]);
     setFormTitle('');
     setFormType('Corrective');
     setFormPriority('HIGH');
@@ -86,6 +87,10 @@ export const CorrectiveActionsHub: React.FC = () => {
     e.preventDefault();
     if (!formEventId) {
       addToast({ type: 'warning', title: 'Select Event', description: 'Please choose a linked quality event.' });
+      return;
+    }
+    if (!reviewedEvent?.version || events.find(row => row.id === formEventId)?.version !== reviewedEvent.version) {
+      addToast({ type: 'warning', title: 'Event changed. Review and reselect the linked event.' });
       return;
     }
     if (!formTitle.trim()) {
@@ -316,10 +321,11 @@ export const CorrectiveActionsHub: React.FC = () => {
               <div>
                 <label className="block font-semibold text-qems-text-secondary mb-1">Linked Quality Event *</label>
                 <select
-                  value={formEventId}
-                  onChange={(e) => setFormEventId(e.target.value)}
+                  value={events.some(row => row.id === formEventId && row.version === reviewedEvent?.version) ? formEventId : ''}
+                  onChange={(e) => setReviewedEvent(events.find(row => row.id === e.target.value))}
                   className="w-full px-2.5 py-1.5 border border-qems-border rounded bg-qems-bg-white text-qems-text-primary"
                 >
+                  <option value="" disabled>Review and select a linked event</option>
                   {events.map((ev) => (
                     <option key={ev.id} value={ev.id}>
                       {formatEventId(ev)} — {ev.title}

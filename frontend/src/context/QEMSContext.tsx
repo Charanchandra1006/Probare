@@ -52,7 +52,7 @@ interface QEMSContextType extends Workspace {
   updateQualityEvent: (id: string, updates: Partial<QualityEvent>, auditReason?: string) => Promise<boolean>;
   submitRebuttal: (errorId: string, category: DisputeCategory, explanation: string, evidenceFiles: any[]) => Promise<void>;
   resolveRebuttal: (errorId: string, decision: 'Accept Error' | 'Overturn' | 'Partially Accept' | 'Escalate', rationale: string) => Promise<void>;
-  saveRCA: (errorId: string, rca: RootCauseAnalysis) => Promise<void>;
+  saveRCA: (errorId: string, rca: RootCauseAnalysis, reviewedVersion: number | undefined) => Promise<void>;
   addCorrectiveAction: (errorId: string, action: Omit<CorrectiveAction, 'id' | 'errorId'>) => Promise<void>;
   updateCorrectiveActionStatus: (errorId: string, actionId: string, status: CorrectiveAction['status'], notes?: string) => Promise<void>;
   submitEffectivenessReview: (errorId: string, review: Omit<EffectivenessReview, 'id' | 'errorId'>) => Promise<void>;
@@ -245,6 +245,15 @@ function ProjectProvider({ children, ...workspace }: React.PropsWithChildren<Wor
     queryClient.invalidateQueries({ queryKey: [...scopeKey, 'auditTrail'] });
   };
 
+  const workflowError = (err: any) => {
+    if (!current()) return;
+    if (err?.response?.status === 409) {
+      invalidateWorkflowQueries();
+      return;
+    }
+    addToast({ type: 'error', title: 'Operation Failed', description: extractErrMsg(err) });
+  };
+
   const createEventMutation = useMutation({
     mutationKey: [...scopeKey, 'createEventMutation'],
     mutationFn: eventsApi.createEvent,
@@ -256,63 +265,63 @@ function ProjectProvider({ children, ...workspace }: React.PropsWithChildren<Wor
       });
       invalidateWorkflowQueries();
     },
-    onError: (err: any) => addToast({ type: 'error', title: 'Operation Failed', description: extractErrMsg(err) }),
+    onError: workflowError,
   });
 
   const updateEventMutation = useMutation({
     mutationKey: [...scopeKey, 'updateEventMutation'],
     mutationFn: ({ id, data }: { id: string, data: Partial<QualityEvent> }) => eventsApi.updateEvent(id, data),
     onSuccess: invalidateWorkflowQueries,
-    onError: (err: any) => addToast({ type: 'error', title: 'Operation Failed', description: extractErrMsg(err) }),
+    onError: workflowError,
   });
 
   const statusMutation = useMutation({
     mutationKey: [...scopeKey, 'statusMutation'],
     mutationFn: ({ id, status, version }: { id: string, status: QualityStatus, version: number }) => eventsApi.updateStatus(id, status, version),
     onSuccess: invalidateWorkflowQueries,
-    onError: (err: any) => addToast({ type: 'error', title: 'Operation Failed', description: extractErrMsg(err) }),
+    onError: workflowError,
   });
 
   const rebuttalMutation = useMutation({
     mutationKey: [...scopeKey, 'rebuttalMutation'],
     mutationFn: ({ id, data }: { id: string, data: any }) => rebuttalsApi.submitRebuttal(id, data),
     onSuccess: invalidateWorkflowQueries,
-    onError: (err: any) => addToast({ type: 'error', title: 'Operation Failed', description: extractErrMsg(err) }),
+    onError: workflowError,
   });
 
   const resolveRebuttalMutation = useMutation({
     mutationKey: [...scopeKey, 'resolveRebuttalMutation'],
     mutationFn: ({ id, data }: { id: string, data: any }) => rebuttalsApi.resolveRebuttal(id, data),
     onSuccess: invalidateWorkflowQueries,
-    onError: (err: any) => addToast({ type: 'error', title: 'Operation Failed', description: extractErrMsg(err) }),
+    onError: workflowError,
   });
 
   const rcaMutation = useMutation({
     mutationKey: [...scopeKey, 'rcaMutation'],
-    mutationFn: ({ id, rca }: { id: string, rca: RootCauseAnalysis }) => rcaApi.saveRCA(id, rca),
+    mutationFn: ({ id, rca }: { id: string, rca: RootCauseAnalysis & { expected_version: number } }) => rcaApi.saveRCA(id, rca),
     onSuccess: invalidateWorkflowQueries,
-    onError: (err: any) => addToast({ type: 'error', title: 'Operation Failed', description: extractErrMsg(err) }),
+    onError: workflowError,
   });
 
   const capaCreateMutation = useMutation({
     mutationKey: [...scopeKey, 'capaCreateMutation'],
     mutationFn: ({ id, capa }: { id: string, capa: any }) => capaApi.addCorrectiveAction(id, capa),
     onSuccess: invalidateWorkflowQueries,
-    onError: (err: any) => addToast({ type: 'error', title: 'Operation Failed', description: extractErrMsg(err) }),
+    onError: workflowError,
   });
 
   const capaUpdateMutation = useMutation({
     mutationKey: [...scopeKey, 'capaUpdateMutation'],
-    mutationFn: ({ actionId, status, notes }: { actionId: string, status: string, notes?: string }) => capaApi.updateCorrectiveActionStatus(actionId, status, notes),
+    mutationFn: ({ actionId, status, version, notes }: { actionId: string, status: string, version: number, notes?: string }) => capaApi.updateCorrectiveActionStatus(actionId, status, version, notes),
     onSuccess: invalidateWorkflowQueries,
-    onError: (err: any) => addToast({ type: 'error', title: 'Operation Failed', description: extractErrMsg(err) }),
+    onError: workflowError,
   });
 
   const effReviewMutation = useMutation({
     mutationKey: [...scopeKey, 'effReviewMutation'],
     mutationFn: ({ id, review }: { id: string, review: any }) => effectivenessApi.submitEffectivenessReview(id, review),
     onSuccess: invalidateWorkflowQueries,
-    onError: (err: any) => addToast({ type: 'error', title: 'Operation Failed', description: extractErrMsg(err) }),
+    onError: workflowError,
   });
 
   const addQualityEvent = async (data: any) => {
@@ -321,44 +330,51 @@ function ProjectProvider({ children, ...workspace }: React.PropsWithChildren<Wor
     return res;
   };
 
+  const versionFor = (id: string) => {
+    const version = events.find(event => event.id === id)?.version;
+    if (!version) throw new Error('Refresh the event before editing.');
+    return version;
+  };
+
   const updateQualityEvent = async (id: string, updates: Partial<QualityEvent>) => {
-    const event = events.find(e => e.id === id);
-    await updateEventMutation.mutateAsync({ id, data: { version: event?.version || 1, ...updates } });
+    await updateEventMutation.mutateAsync({ id, data: { ...updates, version: updates.version ?? versionFor(id) } });
     return true;
   };
 
   const updateEventStatus = async (id: string, status: QualityStatus) => {
-    const event = events.find(e => e.id === id);
-    await statusMutation.mutateAsync({ id, status, version: event?.version || 1 });
+    await statusMutation.mutateAsync({ id, status, version: versionFor(id) });
   };
 
   const submitRebuttal = async (errorId: string, category: DisputeCategory, explanation: string, evidenceFiles: any[]) => {
-    await rebuttalMutation.mutateAsync({ id: errorId, data: { category, explanation, evidenceFiles } });
+    await rebuttalMutation.mutateAsync({ id: errorId, data: { category, explanation, evidenceFiles, expected_version: versionFor(errorId) } });
     addToast({ type: 'info', title: 'Rebuttal Submitted' });
   };
 
   const resolveRebuttal = async (errorId: string, decision: any, rationale: string) => {
-    const event = events.find(e => e.id === errorId);
-    await resolveRebuttalMutation.mutateAsync({ id: errorId, data: { decision, rationale, expected_version: event?.version || 1 } });
+    await resolveRebuttalMutation.mutateAsync({ id: errorId, data: { decision, rationale, expected_version: versionFor(errorId) } });
     addToast({ type: 'success', title: 'Rebuttal Resolved' });
   };
 
-  const saveRCA = async (errorId: string, rca: RootCauseAnalysis) => {
-    await rcaMutation.mutateAsync({ id: errorId, rca });
+  const saveRCA = async (errorId: string, rca: RootCauseAnalysis, reviewedVersion: number | undefined) => {
+    if (!reviewedVersion || errorId !== rca.errorId || versionFor(errorId) !== reviewedVersion) {
+      addToast({ type: 'warning', title: 'Review the latest event before saving RCA.' });
+      throw new Error('Stale RCA draft');
+    }
+    await rcaMutation.mutateAsync({ id: errorId, rca: { ...rca, expected_version: reviewedVersion } });
     addToast({ type: 'success', title: 'RCA Saved' });
   };
 
   const addCorrectiveAction = async (errorId: string, action: any) => {
-    await capaCreateMutation.mutateAsync({ id: errorId, capa: action });
+    await capaCreateMutation.mutateAsync({ id: errorId, capa: { ...action, expected_version: versionFor(errorId) } });
     addToast({ type: 'success', title: 'CAPA Added' });
   };
 
   const updateCorrectiveActionStatus = async (errorId: string, actionId: string, status: string, notes?: string) => {
-    await capaUpdateMutation.mutateAsync({ actionId, status, notes });
+    await capaUpdateMutation.mutateAsync({ actionId, status, notes, version: versionFor(errorId) });
   };
 
   const submitEffectivenessReview = async (errorId: string, review: any) => {
-    await effReviewMutation.mutateAsync({ id: errorId, review });
+    await effReviewMutation.mutateAsync({ id: errorId, review: { ...review, expected_version: versionFor(errorId) } });
     addToast({ type: 'success', title: 'Effectiveness Review Logged' });
   };
 

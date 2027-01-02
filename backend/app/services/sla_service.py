@@ -163,7 +163,7 @@ class SLAService:
         stage: str
     ):
         """Marks the currently running clock for this stage as completed."""
-        stmt = select(SLAClock).filter_by(quality_event_id=event_id, stage=stage, status="running")
+        stmt = select(SLAClock).filter_by(quality_event_id=event_id, stage=stage, status="running").with_for_update().execution_options(populate_existing=True)
         clock = (await session.execute(stmt)).scalars().first()
         if clock:
             clock.status = "completed"
@@ -180,7 +180,9 @@ class SLAService:
         """
         now = datetime.now(timezone.utc)
         
-        stmt = select(SLAClock).filter_by(status="running", tenant_id=tenant_id)
+        stmt = (select(SLAClock).filter_by(status="running", tenant_id=tenant_id)
+                .order_by(SLAClock.id).with_for_update(skip_locked=True)
+                .execution_options(populate_existing=True))
         # In a real setup, we'd chunk this by tenant or fetch in batches
         clocks = (await session.execute(stmt)).scalars().all()
         

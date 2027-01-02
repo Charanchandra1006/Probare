@@ -8,11 +8,11 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.future import select
+from app.services.idempotency import claim, complete
 
 from app.api.deps.auth import get_current_user
 from app.core.database import get_db
-from app.models.integration import IdempotencyRecord, SyncHistoryLog
+from app.models.integration import SyncHistoryLog
 from app.models.quality import QualityEvent
 from app.schemas.auth import AuthContext
 from app.services.quality_event_service import QualityEventService
@@ -154,14 +154,11 @@ async def push_sync_changes(
             key = [tenant, actor, target_project, item.operation, item.entity_local_id, item.idempotency_key]
             scoped_idem_key = "sync:" + hashlib.sha256(json.dumps(key).encode()).hexdigest()
             payload_hash = hashlib.sha256(item.payload_json.encode()).hexdigest()
-            existing_idem = (
-                await db.execute(
-                    select(IdempotencyRecord).filter_by(idempotency_key=scoped_idem_key)
-                )
-            ).scalars().first()
-            if existing_idem and isinstance(existing_idem.response_body, dict):
-                if existing_idem.request_hash != payload_hash:
-                    raise ValueError("Conflicting sync retry")
+            if not item.idempotency_key.strip():
+                raise ValueError("Missing sync key")
+            existing_idem = await claim(db, scoped_idem_key, payload_hash)
+            if existing_idem:
+                await db.commit()
                 results.append(SyncPushResponseItem(**existing_idem.response_body))
                 continue
 
@@ -210,7 +207,7 @@ async def push_sync_changes(
                         db,
                         item.entity_local_id, project_id=target_project,
                         tenant_id=auth_context.qems_tenant_id,
-                        auth_context=auth_context,
+                        auth_context=auth_context, lock=True,
                     )
                     if not current_event:
                         raise ValueError(f"QualityEvent {item.entity_local_id} not found")
@@ -224,7 +221,7 @@ async def push_sync_changes(
                     ]
                     updatable_fields = content_fields + ["sop_id", "process_id", "sub_process_id", "error_type_id"]
 
-                    if current_event.version > client_version:
+                    if current_event.version != client_version:
                         # Server wins for workflow-critical fields; preserve audit trail in SyncHistoryLog.
                         server_snapshot = _json_safe_event_snapshot(current_event)
                         log = SyncHistoryLog(
@@ -259,6 +256,12 @@ async def push_sync_changes(
                 else:
                     raise ValueError(f"Unsupported sync operation: {item.operation}")
 
+            if not conflict and (item.operation == "create" or updates):
+                from app.services.audit_service import AuditService
+                await AuditService().record_action(
+                    db, "QualityEvent", server_id, item.operation.upper(), actor, tenant,
+                    target_project, new_value={"version": server_version},
+                )
             res_item = SyncPushResponseItem(
                 idempotency_key=item.idempotency_key,
                 success=True,
@@ -266,14 +269,7 @@ async def push_sync_changes(
                 server_version=server_version,
                 conflict=conflict,
             )
-            db.add(
-                IdempotencyRecord(
-                    idempotency_key=scoped_idem_key,
-                    request_hash=payload_hash,
-                    response_status=200,
-                    response_body=res_item.model_dump(),
-                )
-            )
+            await complete(db, scoped_idem_key, payload_hash, 200, res_item.model_dump())
             await db.commit()
             results.append(res_item)
 

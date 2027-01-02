@@ -3,8 +3,16 @@ from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import JSONB
 from .base import Base, UUIDMixin, TimestampMixin, TenantMixin, ProjectMixin
 
+from contextvars import ContextVar
+from sqlalchemy import BigInteger, FetchedValue
+
+audit_request_id = ContextVar("audit_request_id", default=None)
+
+
 class AuditEvent(Base, UUIDMixin, TimestampMixin, TenantMixin):
     __tablename__ = "audit_events"
+    request_id = Column(String(36), default=lambda: audit_request_id.get())
+    transaction_id = Column(BigInteger, server_default=FetchedValue())
     project_id = Column(String(36), nullable=True, index=True)
     entity_type = Column(String(100), nullable=False, index=True)
     entity_id = Column(String(36), nullable=False, index=True)
@@ -365,6 +373,7 @@ class BulkOperationItem(Base, UUIDMixin, TimestampMixin, TenantMixin):
     Ensures every affected entity is auditable individually.
     """
     __tablename__ = "bulk_operation_items"
+    expected_version = Column(Integer, nullable=True)
     job_id = Column(String(36), ForeignKey('bulk_operation_jobs.id', ondelete='CASCADE'), nullable=False, index=True)
     entity_id = Column(String(36), nullable=False, index=True)
     entity_type = Column(String(50), nullable=False, default="quality_error")

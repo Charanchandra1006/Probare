@@ -14,8 +14,8 @@ export const capaApi = (apiClient: AxiosInstance, projectId: string) => ({
     return response.data.data;
   },
 
-  updateCorrectiveActionStatus: async (actionId: string, status: string, notes?: string): Promise<CorrectiveAction> => {
-    const response = await apiClient.patch(`/projects/${projectId}/corrective-actions/${actionId}`, { status, notes });
+  updateCorrectiveActionStatus: async (actionId: string, status: string, expected_version: number, notes?: string): Promise<CorrectiveAction> => {
+    const response = await apiClient.patch(`/projects/${projectId}/corrective-actions/${actionId}`, { status, notes, expected_version });
     return response.data.data;
   },
 });

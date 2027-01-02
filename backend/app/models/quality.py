@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Integer, Float, ForeignKey, DateTime, UniqueConstraint, ForeignKeyConstraint, Boolean
+from sqlalchemy import text, Column, String, Integer, Float, ForeignKey, DateTime, UniqueConstraint, ForeignKeyConstraint, Boolean
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 from .base import Base, UUIDMixin, TimestampMixin, ProjectMixin
@@ -6,7 +6,8 @@ from .base import Base, UUIDMixin, TimestampMixin, ProjectMixin
 class QualityEvent(Base, UUIDMixin, TimestampMixin, ProjectMixin):
     __tablename__ = "quality_events"
     
-    event_number = Column(String(50), nullable=False, unique=True, index=True)
+    event_number = Column(String(50), nullable=False, unique=True, index=True,
+                          default=text("'QE-' || allocate_readable_code('QE')::text"))
     title = Column(String(255), nullable=False)
     description = Column(String, nullable=False)
     
@@ -35,6 +36,9 @@ class QualityEvent(Base, UUIDMixin, TimestampMixin, ProjectMixin):
     closed_at = Column(DateTime(timezone=True), nullable=True)
     version = Column(Integer, nullable=False, default=1)
     
+    # The service advances once per logical transition, including multi-step workflows.
+    __mapper_args__ = {"version_id_col": version, "version_id_generator": False, "eager_defaults": True}
+
     __table_args__ = (
         UniqueConstraint('project_id', 'id', name='uq_quality_events_project_id'),
     )

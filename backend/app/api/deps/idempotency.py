@@ -8,6 +8,6 @@ def get_idempotency_key(
     Extracts the Idempotency-Key from headers.
     It is Optional to allow endpoints to decide if it's strictly required or not.
     """
-    if idempotency_key is not None and not isinstance(idempotency_key, str):
+    if idempotency_key is not None and (not isinstance(idempotency_key, str) or not idempotency_key.strip()):
         raise HTTPException(status_code=400, detail="Invalid Idempotency-Key format")
     return idempotency_key

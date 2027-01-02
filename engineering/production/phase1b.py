@@ -158,7 +158,77 @@ def configure_client():
     harness.SELECT["client"] = "test_client_scope"
 
 
+def configure_atomic():
+    harness.BASE = "9c30178e329aed7052621d1e96dd3518c6b79d96"
+    harness.TEST = "backend/tests/services/test_atomic.py"
+    lab = harness.lab
+    if "--base" not in sys.argv:
+        lab.HEAD, lab.PRIOR = "n4b5c6d7e8f9", lab.HEAD
+        previous = lab.verify
+
+        async def verify(private, name, expected=None, marker=False):
+            await previous(private, name, expected, marker)
+            if not expected:
+                return
+            conn = await lab.connect(private, name)
+            try:
+                if expected == lab.PRIOR:
+                    await conn.execute("""
+                        INSERT INTO projects(id,tenant_id,name,project_code) VALUES
+                        ('one','p0-prior','Synthetic',' prj-12221 '), ('two','p0-prior','Null',null),
+                        ('three','p0-prior','Old','legacy');
+                        INSERT INTO calibration_sessions(id,tenant_id,project_id,title,scheduled_date,
+                            process_id,status,session_code) VALUES
+                        ('one','p0-prior','one','Held',now(),'general','Completed',' cal-45678 '),
+                        ('two','p0-prior','one','Held',now(),'general','Completed',null);
+                        INSERT INTO users(id,name,email,tenant_id) VALUES ('u','Test','u@example.invalid','p0-prior');
+                        INSERT INTO teams(id,name,tenant_id) VALUES ('team','Synthetic','p0-prior');
+                        INSERT INTO quality_events(id,tenant_id,project_id,event_number,title,description,
+                            employee_id,team_id,process_id,sub_process_id,error_type_id,sop_id,severity,status,
+                            owner_id,created_by_id,customer_impact,version,sla_status)
+                        VALUES ('event','p0-prior','one',' qe-32100 ','Title','Body','u','team','p','s','t','sop',
+                            'Medium','Draft','u','u','None',1,'ON_TRACK')
+                    """)
+                elif marker:
+                    harness.require(await conn.fetchval("""
+                        SELECT count(*) FROM projects p JOIN calibration_sessions c ON c.id=p.id
+                        WHERE (p.project_code=' prj-12221 ' AND c.session_code=' cal-45678 ')
+                           OR (p.project_code IS NULL AND c.session_code IS NULL)
+                    """) == 2, "legacy labels changed")
+                    harness.require(await conn.fetchval("SELECT event_number FROM quality_events WHERE id='event'")
+                                    == " qe-32100 ", "legacy event changed")
+                    for prefix, number in (("QE", 32101), ("CAL", 45679), ("PRJ", 12222)):
+                        harness.require(await conn.fetchval("SELECT allocate_readable_code($1)", prefix)
+                                        == number, "incorrect seed")
+            finally:
+                await conn.close()
+
+        lab.verify = verify
+    harness.SELECT["atomic"] = "test_atomic.py"
+
+    class Comparison(harness.Results):
+        def pytest_sessionfinish(self, session, exitstatus):
+            import hashlib
+            super().pytest_sessionfinish(session, exitstatus)
+            ids = [item.nodeid for item in session.items if not item.nodeid.startswith("tests/services/test_atomic.py::")]
+            digest = hashlib.sha256(json.dumps(sorted(ids)).encode()).hexdigest()
+            self.counts["base_ids"] = digest
+            if not session.config.option.keyword and (
+                len(ids) != 315
+                or digest != "2cb4777c510d1217d8f67a4f8cf6223f7888ee140aef01d3a597f1f381e9c168"
+                or self.counts["original_cases_sha256"] != "11f0adb436958e63c1540fb6236077f71391fcaf132cf86ccfb906ec7fe8b6d1"
+                or self.failures
+            ):
+                session.exitstatus = 1
+
+    harness.Results = Comparison
+
+
 def configure_platform():
+    if "--atomic" in sys.argv:
+        configure_client()
+        configure_atomic()
+        return
     configure_client()
     harness.BASE = "0ce92515d55b29ecb2c0286cbec5a2b65d50a81f"
     harness.TEST = "backend/tests/unit/test_platform.py"
@@ -182,6 +252,37 @@ async def runtime_role(private, name, dsn):
         await owner.execute("CREATE ROLE probe_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '"
                             + password + "'")
         await owner.execute("GRANT SELECT ON alembic_version TO probe_runtime")
+        if "--atomic" in sys.argv:
+            await owner.execute("""
+                INSERT INTO tenants(id,name) VALUES ('probe','synthetic');
+                INSERT INTO users(id,name,email,tenant_id)
+                VALUES ('probe','synthetic','probe@example.invalid','probe');
+                GRANT SELECT, INSERT ON audit_events TO probe_runtime;
+            """)
+            import asyncpg
+            runtime = await asyncpg.connect(make_url(dsn).set(
+                drivername="postgresql", username="probe_runtime", password=password
+            ).render_as_string(hide_password=False), ssl=False)
+            try:
+                statement = """INSERT INTO audit_events(id,tenant_id,entity_type,entity_id,actor_id,action)
+                    VALUES ($1,'probe','Tenant','probe','probe','CREATE')"""
+                await runtime.execute(statement, "kept")
+                tx = runtime.transaction()
+                await tx.start()
+                await runtime.execute(statement, "discarded")
+                await tx.rollback()
+                for sql in ("UPDATE audit_events SET action='changed' WHERE id='kept'",
+                            "DELETE FROM audit_events WHERE id='kept'", "TRUNCATE audit_events"):
+                    try:
+                        await runtime.execute(sql)
+                    except asyncpg.InsufficientPrivilegeError:
+                        continue
+                    raise RuntimeError("runtime modified audit history")
+                harness.require(await runtime.fetchval("""
+                    SELECT count(*) FROM audit_events WHERE tenant_id='probe'
+                    AND transaction_id IS NOT NULL AND action='CREATE'""") == 1, "audit rollback")
+            finally:
+                await runtime.close()
     finally:
         await owner.close()
     return make_url(dsn).set(username="probe_runtime", password=password).render_as_string(hide_password=False)
@@ -260,6 +361,8 @@ def migration():
             output = harness.lab.child(*args, release_job=release if platform else None)
             if platform:
                 output["restricted_production_boot"] = True
+                if "--atomic" in sys.argv:
+                    output["runtime_append_only"] = True
         print(json.dumps(output))
         return 0
     except Exception as exc:
@@ -278,7 +381,7 @@ def snapshot(work, base, selection):
             (work / matrix).write_bytes(harness.git("show", harness.BASE + ":" + matrix.as_posix()))
         return original(work, base, selection)
     extras = set(harness.git("ls-files", "-o", "--exclude-standard", "--", *harness.PATHS).decode().splitlines())
-    harness.require(extras <= {harness.TEST, *({"backend/app/release.py"} if harness.TEST.endswith("test_platform.py") else set()), "backend/app/services/graph_inbox.py", "backend/alembic/versions/m3a4b5c6d7e8_graph.py", "backend/app/services/access_policy.py",
+    harness.require(extras <= {harness.TEST, *({"backend/alembic/versions/n4b5c6d7e8f9_atomic.py", "backend/app/services/idempotency.py"} if "--atomic" in sys.argv else set()), *({"backend/app/release.py"} if harness.TEST.endswith("test_platform.py") else set()), "backend/app/services/graph_inbox.py", "backend/alembic/versions/m3a4b5c6d7e8_graph.py", "backend/app/services/access_policy.py",
                                "backend/alembic/versions/l2a3b4c5d6e7_derived.py",
                                "backend/app/services/identity.py", "backend/app/services/tokens.py",
                                "backend/alembic/versions/k1f2a3b4c5d6_identity.py"}, "review extra sources")
@@ -320,6 +423,7 @@ def main():
     mode.add_argument("--platform", action="store_true")
     mode.add_argument("--client", action="store_true")
     parser.add_argument("--quality", action="store_true")
+    parser.add_argument("--atomic", action="store_true")
     args = parser.parse_args()
     if args.quality and not args.platform:
         parser.error("--quality requires --platform")
@@ -329,6 +433,8 @@ def main():
         venv = ".venv/phase1b-graph"
     if args.platform and Path(sys.prefix) == lab.ROOT / ".venv/phase2a-clean":
         venv = ".venv/phase2a-clean"
+    if args.atomic and Path(sys.prefix) == lab.ROOT / ".venv/phase3-clean":
+        venv = ".venv/phase3-clean"
     if args.derived:
         venv = ".venv/phase1b-derived"
     harness.require(os.name == "nt" and Path(sys.prefix) == lab.ROOT / venv
@@ -351,6 +457,8 @@ def main():
                           "--platform" if args.platform else "--client" if args.client else "--graph" if args.graph else "--derived" if args.derived else "--identity"]
                 if args.base:
                     worker.append("--base")
+            if args.atomic:
+                worker.append("--atomic")
             if args.quality:
                 worker.append("--quality")
             result = subprocess.run([sys.executable, "-I", *worker],

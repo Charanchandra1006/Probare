@@ -4,6 +4,7 @@ from typing import Dict, Any, List
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
+from app.api.deps.idempotency import get_idempotency_key
 from app.api.deps.auth import require_permissions
 from app.schemas.auth import AuthContext
 from app.core.database import get_db
@@ -72,6 +73,7 @@ async def submit_bulk_operation(
     project_id: str,
     req: BulkOperationRequest,
     background_tasks: BackgroundTasks,
+    idempotency_key: str = Depends(get_idempotency_key),
     auth: AuthContext = Depends(require_permissions(["EDIT_QUALITY_EVENT"])),
     service: BulkService = Depends(get_bulk_service)
 ):
@@ -83,7 +85,7 @@ async def submit_bulk_operation(
         raise HTTPException(status_code=400, detail="Invalid operation_type")
 
     # Create the job
-    job = await service.create_job(
+    job, replay = await service.submit(idempotency_key,
         tenant_id=auth.qems_tenant_id,
         project_id=project_id,
         operation_type=req.operation_type,
@@ -93,7 +95,8 @@ async def submit_bulk_operation(
     )
 
     # Launch background processing
-    background_tasks.add_task(service.process_job, job.id)
+    if not replay:
+        background_tasks.add_task(service.process_job, job.id)
 
     return job
 

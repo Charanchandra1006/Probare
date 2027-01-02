@@ -52,9 +52,21 @@ export const DisputeCenter: React.FC = () => {
 
   const selectedEvent = events.find((e) => e.id === selectedDisputeId) || disputeEvents[0];
 
-  const handleResolve = (e: React.FormEvent) => {
+  const selection = React.useRef(0);
+  const [reviewed, setReviewed] = useState(selectedEvent);
+  React.useLayoutEffect(() => {
+    if (reviewed?.id === selectedEvent?.id) return;
+    selection.current++;
+    setReviewed(selectedEvent);
+    setQaRationale('');
+    setQaDecision('Overturn');
+    setDiscussionMsg('');
+  }, [selectedEvent, reviewed?.id]);
+  const stale = !reviewed?.version || reviewed.id !== selectedEvent?.id || reviewed.version !== selectedEvent.version;
+
+  const handleResolve = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedEvent) return;
+    if (!selectedEvent || stale) return;
     if (!qaRationale.trim()) {
       addToast({
         type: 'warning',
@@ -63,8 +75,13 @@ export const DisputeCenter: React.FC = () => {
       });
       return;
     }
-    resolveRebuttal(selectedEvent.id, qaDecision, qaRationale);
-    setQaRationale('');
+    try {
+      const generation = selection.current;
+      await resolveRebuttal(selectedEvent.id, qaDecision, qaRationale);
+      if (selection.current === generation) setQaRationale(text => text === qaRationale ? '' : text);
+    } catch {
+      // Keep the draft on conflict.
+    }
   };
 
   const handlePostComment = (e: React.FormEvent) => {
@@ -249,6 +266,14 @@ export const DisputeCenter: React.FC = () => {
                     </span>
                   </div>
 
+                  {stale && (
+                    <div role="alert">
+                      This dispute changed. Check the latest details before continuing.{' '}
+                      <button type="button" className="underline" onClick={() => setReviewed(selectedEvent)}>
+                        I reviewed this version
+                      </button>
+                    </div>
+                  )}
                   <div>
                     <label className="block font-semibold text-qems-text-secondary mb-1">
                       Adjudication Decision
@@ -300,6 +325,7 @@ export const DisputeCenter: React.FC = () => {
                   <div className="flex justify-end">
                     <button
                       type="submit"
+                      disabled={stale}
                       className="px-3.5 py-1.5 bg-qems-brand hover:bg-qems-brand-dark text-white rounded font-semibold flex items-center space-x-1.5 transition"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />

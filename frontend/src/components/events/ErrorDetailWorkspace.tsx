@@ -150,6 +150,15 @@ const StructuredDescription: React.FC<{ text?: string }> = ({ text }) => {
 };
 
 export const ErrorDetailWorkspace: React.FC = () => {
+  const { events, selectedEventId, setSelectedEventId } = useQEMS();
+  const [reload, setReload] = useState(0);
+  if (!events.some(e => e.id === selectedEventId)) {
+    return <button onClick={() => setSelectedEventId(null)}>Event unavailable. Return to the registry</button>;
+  }
+  return <EventForms key={selectedEventId + "-" + reload} reload={() => setReload(n => n + 1)} />;
+};
+
+const EventForms = ({ reload }: { reload: () => void }) => {
   const queryClient = useQueryClient();
   const evidenceInputRef = useRef<HTMLInputElement | null>(null);
   const [isUploadingEvidence, setIsUploadingEvidence] = useState(false);
@@ -175,7 +184,14 @@ export const ErrorDetailWorkspace: React.FC = () => {
   } = useQEMS();
 
   // Find active event
-  const event = events.find((e) => e.id === selectedEventId) || events[0];
+  const event = events.find((e) => e.id === selectedEventId);
+  const [reviewed] = useState(event);
+  const stale = !reviewed?.version || reviewed.id !== event?.id || reviewed.version !== event?.version;
+  const suggestion = useRef(0);
+  React.useLayoutEffect(() => {
+    suggestion.current++;
+    return () => { suggestion.current++; };
+  }, [event?.id, event?.version]);
 
   // Active right pane tab
   const [activeTab, setActiveTab] = useState<
@@ -221,10 +237,11 @@ export const ErrorDetailWorkspace: React.FC = () => {
       ? event.rca.recurrenceRisk
       : 3,
   );
+  const [savingRca, setSavingRca] = useState(false);
   const [aiRcaLoading, setAiRcaLoading] = useState(false);
 
-  const eventRca = event?.rca;
-  const eventRootCause = event?.rootCause;
+  const eventRca = reviewed?.rca;
+  const eventRootCause = reviewed?.rootCause;
   React.useEffect(() => {
     if (eventRca?.fiveWhys && eventRca.fiveWhys.length > 0) {
       setWhys(
@@ -327,13 +344,13 @@ export const ErrorDetailWorkspace: React.FC = () => {
       disputeCategory === "Other"
         ? otherDisputeCategory || "Other"
         : disputeCategory;
-    submitRebuttal(
+    if (stale) return;
+    void submitRebuttal(
       event.id,
       finalCategory as DisputeCategory,
       disputeExplanation,
       [],
-    );
-    setDisputeExplanation("");
+    ).then(() => setDisputeExplanation("")).catch(() => {});
   };
 
   const handleQaDecisionSubmit = (e: React.FormEvent) => {
@@ -346,8 +363,8 @@ export const ErrorDetailWorkspace: React.FC = () => {
       });
       return;
     }
-    resolveRebuttal(event.id, qaDecision, qaRationale);
-    setQaRationale("");
+    if (stale) return;
+    void resolveRebuttal(event.id, qaDecision, qaRationale).then(() => setQaRationale("")).catch(() => {});
   };
 
   const handlePostDiscussion = (e: React.FormEvent) => {
@@ -357,7 +374,8 @@ export const ErrorDetailWorkspace: React.FC = () => {
     setDiscussionMsg("");
   };
 
-  const handleSaveRca = () => {
+  const handleSaveRca = async () => {
+    if (savingRca || stale) return;
     const cleanedWhys = whys.map((w) => w.trim()).filter(Boolean);
     if (cleanedWhys.length === 0) {
       addToast({
@@ -388,10 +406,19 @@ export const ErrorDetailWorkspace: React.FC = () => {
       completedBy: currentUser.name,
       completedAt: new Date().toISOString().substring(0, 16),
     };
-    saveRCA(event.id, rcaData);
+    setSavingRca(true);
+    try {
+      await saveRCA(event.id, rcaData, reviewed.version);
+    } catch {
+      // The context reports the conflict. Keep the reviewed draft intact.
+    } finally {
+      setSavingRca(false);
+    }
   };
 
   const handleAiSuggestRca = async () => {
+    if (stale) return;
+    const request = ++suggestion.current;
     setAiRcaLoading(true);
     try {
       const data = await aiApi.rca({
@@ -400,6 +427,7 @@ export const ErrorDetailWorkspace: React.FC = () => {
         errorType: event.errorType,
         employeeExplanation: event.rebuttal?.explanation,
       });
+      if (request !== suggestion.current) return;
       if (data.fiveWhys && data.fiveWhys.length > 0) {
         setWhys(data.fiveWhys);
         if (data.primaryRootCause || data.primary_cause) {
@@ -443,7 +471,8 @@ export const ErrorDetailWorkspace: React.FC = () => {
     );
     const resolvedOwnerId =
       matchedOwner?.id || sessionData?.qems_user_id || newCapaOwner;
-    addCorrectiveAction(event.id, {
+    if (stale) return;
+    void addCorrectiveAction(event.id, {
       title: newCapaTitle,
       description:
         newCapaMethod || "Corrective action initiated from RCA findings.",
@@ -456,15 +485,14 @@ export const ErrorDetailWorkspace: React.FC = () => {
       verificationMethod:
         newCapaMethod || "Peer audit verification sample of 10 cases",
       evidenceRequired: ["Audit Log Sign-off", "Process Verification Record"],
-    });
-    setNewCapaTitle("");
-    setIsAddingCapa(false);
+    }).then(() => { setNewCapaTitle(""); setIsAddingCapa(false); }).catch(() => {});
   };
 
   const handleSaveEffectiveness = (e: React.FormEvent) => {
     e.preventDefault();
     if (!effRationale.trim()) return;
-    submitEffectivenessReview(event.id, {
+    if (stale) return;
+    void submitEffectivenessReview(event.id, {
       reviewedBy: currentUser.name,
       reviewedAt: new Date().toISOString().substring(0, 10),
       reviewer: currentUser.name,
@@ -479,11 +507,17 @@ export const ErrorDetailWorkspace: React.FC = () => {
         "0 recurring errors observed in 30 days sampling (n=120).",
       decision: effDecision,
       rationale: effRationale,
-    });
+    }).catch(() => {});
   };
 
   return (
     <div className="p-5 max-w-7xl mx-auto space-y-4">
+      {stale && (
+        <div role="alert" className="text-sm text-amber-800">
+          This event changed. Copy any unsaved text before replacing these forms.{" "}
+          <button className="underline" onClick={reload}>Load latest forms</button>
+        </div>
+      )}
       {/* Top Bar: Back button, Record ID */}
       <div className="flex items-center justify-between">
         <button
@@ -1357,7 +1391,7 @@ export const ErrorDetailWorkspace: React.FC = () => {
                     <button
                       type="button"
                       onClick={handleAiSuggestRca}
-                      disabled={aiRcaLoading}
+                      disabled={aiRcaLoading || stale}
                       className="px-2.5 py-1.5 bg-qems-brand-light hover:bg-qems-brand-light :bg-indigo-900/60 border border-qems-brand text-qems-brand-dark rounded text-xs font-semibold flex items-center space-x-1.5 transition"
                     >
                       <Sparkles className="w-3.5 h-3.5 text-qems-brand-dark " />
@@ -1517,6 +1551,7 @@ export const ErrorDetailWorkspace: React.FC = () => {
                     <button
                       type="button"
                       onClick={handleSaveRca}
+                      disabled={savingRca || stale}
                       className="px-3.5 py-1.5 bg-qems-brand hover:bg-qems-brand-dark text-white rounded text-xs font-semibold flex items-center space-x-1.5 transition"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
@@ -1713,12 +1748,13 @@ export const ErrorDetailWorkspace: React.FC = () => {
                             {/* Status Selector */}
                             <select
                               value={action.status}
+                              disabled={stale}
                               onChange={(e) =>
                                 updateCorrectiveActionStatus(
                                   event.id,
                                   action.id,
                                   e.target.value as any,
-                                )
+                                ).catch(() => {})
                               }
                               className={`px-2 py-0.5 rounded text-[11px] font-semibold border ${
                                 action.status === "Completed"

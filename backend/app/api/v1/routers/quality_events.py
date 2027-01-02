@@ -1,5 +1,7 @@
+from app.api.deps.idempotency import get_idempotency_key
+from app.services.idempotency import operation, claim, complete
 from app.services.access_policy import require_member, tenant_reference
-from fastapi import APIRouter, BackgroundTasks, Depends, Query, Path, HTTPException, status
+from fastapi import APIRouter, Depends, Query, Path, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional, List
 from datetime import datetime
@@ -18,7 +20,7 @@ from app.schemas.quality_event import (
 )
 from app.services.quality_event_service import QualityEventService
 from app.services.workflow_service import WorkflowService
-from app.services.notification_service import NotificationService, send_email_background_task
+from app.services.notification_service import NotificationService
 from app.services.audit_service import AuditService
 from app.services.timeline_service import TimelineService
 from app.services.outbox_service import OutboxService
@@ -46,10 +48,10 @@ def get_workflow_service() -> WorkflowService:
 )
 async def create_quality_event(
     event_in: QualityEventCreate,
-    background_tasks: BackgroundTasks,
     project_id: str = Path(...),
     auth_context: AuthContext = Depends(require_project_access),
     session: AsyncSession = Depends(get_db),
+    idempotency_key: str = Depends(get_idempotency_key),
     workflow_service: WorkflowService = Depends(get_workflow_service)
 ):
     """
@@ -66,6 +68,17 @@ async def create_quality_event(
             return True
         except (ValueError, TypeError):
             return False
+
+    intent = operation(auth_context.qems_tenant_id, project_id, auth_context.qems_user_id,
+                       "create", None, idempotency_key, event_in.model_dump(exclude_unset=True))
+    existing = await claim(session, *intent)
+    if existing:
+        event = await workflow_service.event_service.get_event(
+            session, existing.response_body["id"], auth_context.qems_tenant_id, project_id, auth_context
+        )
+        if not event:
+            raise HTTPException(404, "Quality Event not found")
+        return (await workflow_service.event_service.enrich_events(session, [event]))[0]
 
     explicit_evaluated_user_id = event_in.employee_id if is_valid_uuid(event_in.employee_id) else None
     employee_id = explicit_evaluated_user_id or auth_context.qems_user_id
@@ -129,6 +142,10 @@ async def create_quality_event(
     
     await session.flush()
 
+    await workflow_service.audit_service.record_action(
+        session, "QualityEvent", event.id, "CREATE", auth_context.qems_user_id,
+        event.tenant_id, project_id, new_value={"version": event.version},
+    )
     # If client requests immediate Logged status (e.g. Fast Entry modal), transition Draft -> Logged so SLA starts
     if event_in.status == "Logged":
         await workflow_service.transition_event(
@@ -140,39 +157,34 @@ async def create_quality_event(
             reason="Initial quality event submission"
         )
 
-    await session.commit()
-    await session.refresh(event)
+    await complete(session, *intent, 201, {"id": event.id})
     
     # Notify ONLY the Employee Evaluated (in-app + email), never the creator/owner or others
     if explicit_evaluated_user_id:
-        try:
-            evaluator_name = auth_context.user_name or auth_context.user_email or "QA Evaluator"
-            notif_service = NotificationService(outbox_service=workflow_service.outbox_service)
-            email_payload = await notif_service.notify_evaluated_employee(
-                session=session,
-                event=event,
-                tenant_id=auth_context.qems_tenant_id,
-                evaluator_name=evaluator_name,
-                heading="New Quality Evaluation Finding",
-                intro=f"{evaluator_name} logged a new quality evaluation finding with you listed as the Employee Evaluated.",
-                action_note="Open this Quality Event in Probare to review the finding details or submit a formal rebuttal within the 24-hour SLA window.",
-                in_app_title=f"Quality Error Logged • {event.event_number} ({event.severity})",
-                in_app_body=(
-                    f"Evaluated by {evaluator_name}: \"{event.title}\" "
-                    f"in {event.process_id} ({event.sop_id}). Status: {event.status}. "
-                    f"Open to review details or submit a rebuttal within 24h."
-                ),
-                notification_type="EVALUATION_LOGGED",
-                email_subject=f"[Probare] Quality Error Evaluation ({event.event_number}): {event.title}",
-            )
-            await session.commit()
-            if email_payload:
-                background_tasks.add_task(send_email_background_task, email_payload)
-        except Exception as notif_err:
-            import logging
-            logging.getLogger(__name__).warning(f"Notification creation failed (non-fatal): {notif_err}")
+        evaluator_name = auth_context.user_name or auth_context.user_email or "QA Evaluator"
+        notif_service = NotificationService(outbox_service=workflow_service.outbox_service)
+        await notif_service.notify_evaluated_employee(
+            session=session,
+            event=event,
+            tenant_id=auth_context.qems_tenant_id,
+            evaluator_name=evaluator_name,
+            heading="New Quality Evaluation Finding",
+            intro=f"{evaluator_name} logged a new quality evaluation finding with you listed as the Employee Evaluated.",
+            action_note="Open this Quality Event in Probare to review the finding details or submit a formal rebuttal within the 24-hour SLA window.",
+            in_app_title=f"Quality Error Logged • {event.event_number} ({event.severity})",
+            in_app_body=(
+                f"Evaluated by {evaluator_name}: \"{event.title}\" "
+                f"in {event.process_id} ({event.sop_id}). Status: {event.status}. "
+                f"Open to review details or submit a rebuttal within 24h."
+            ),
+            notification_type="EVALUATION_LOGGED",
+            email_subject=f"[Probare] Quality Error Evaluation ({event.event_number}): {event.title}",
+        )
 
+    await session.flush()
+    await session.refresh(event)
     enriched = await workflow_service.event_service.enrich_events(session, [event])
+    await session.commit()
     return enriched[0]
 
 @router.get(
@@ -357,11 +369,11 @@ async def get_quality_event(
 )
 async def update_quality_event(
     event_in: QualityEventUpdate,
-    background_tasks: BackgroundTasks,
     project_id: str = Path(...),
     event_id: str = Path(...),
     auth_context: AuthContext = Depends(require_project_access),
     session: AsyncSession = Depends(get_db),
+    idempotency_key: str = Depends(get_idempotency_key),
     workflow_service: WorkflowService = Depends(get_workflow_service)
 ):
     """
@@ -372,16 +384,24 @@ async def update_quality_event(
         session=session,
         tenant_id=auth_context.qems_tenant_id,
         project_id=project_id,
-        event_id=event_id, auth_context=auth_context
+        event_id=event_id, auth_context=auth_context, lock=True
     )
     if not event:
         raise HTTPException(status_code=404, detail="Quality Event not found")
         
+    intent = operation(auth_context.qems_tenant_id, project_id, auth_context.qems_user_id,
+                       "update", event_id, idempotency_key, event_in.model_dump(exclude_unset=True))
+    existing = await claim(session, *intent)
+    if existing:
+        return (await workflow_service.event_service.enrich_events(session, [event]))[0]
+
     update_data = event_in.model_dump(exclude_unset=True)
     expected_version = update_data.pop("expected_version", None)
     if expected_version is None:
         expected_version = event.version
     if not update_data:
+        await complete(session, *intent, 200, {"id": event.id})
+        await session.commit()
         enriched = await workflow_service.event_service.enrich_events(session, [event])
         return enriched[0]
 
@@ -398,37 +418,40 @@ async def update_quality_event(
         updates=update_data
     )
     
-    await session.commit()
-    await session.refresh(updated_event)
+    await workflow_service.audit_service.record_action(
+        session, "QualityEvent", event.id, "UPDATE", auth_context.qems_user_id,
+        event.tenant_id, project_id, old_value={"version": expected_version},
+        new_value={"version": updated_event.version, "fields": sorted(update_data)},
+    )
+    # Runtime sessions disable autoflush. Visibility must reflect the new employee
+    # before the notification recipient is checked in this transaction.
+    await session.flush([updated_event])
+    await complete(session, *intent, 200, {"id": event.id})
 
     if "employee_id" in update_data and updated_event.employee_id and updated_event.employee_id != prev_employee_id:
-        try:
-            evaluator_name = auth_context.user_name or auth_context.user_email or "QA Evaluator"
-            notif_service = NotificationService(outbox_service=workflow_service.outbox_service)
-            email_payload = await notif_service.notify_evaluated_employee(
-                session=session,
-                event=updated_event,
-                tenant_id=auth_context.qems_tenant_id,
-                evaluator_name=evaluator_name,
-                heading="Quality Evaluation Assigned to You",
-                intro=f"{evaluator_name} updated Quality Event {updated_event.event_number} with you listed as the Employee Evaluated.",
-                action_note="Open this Quality Event in Probare to review the finding and any required follow-up.",
-                in_app_title=f"Evaluation Assigned • {updated_event.event_number} ({updated_event.severity})",
-                in_app_body=(
-                    f"Updated by {evaluator_name}: \"{updated_event.title}\" "
-                    f"in {updated_event.process_id} ({updated_event.sop_id}). Status: {updated_event.status}."
-                ),
-                notification_type="EVALUATION_REASSIGNED",
-                email_subject=f"[Probare] Quality Evaluation Assigned ({updated_event.event_number}): {updated_event.title}",
-            )
-            await session.commit()
-            if email_payload:
-                background_tasks.add_task(send_email_background_task, email_payload)
-        except Exception as notif_err:
-            import logging
-            logging.getLogger(__name__).warning(f"Notification update failed (non-fatal): {notif_err}")
+        evaluator_name = auth_context.user_name or auth_context.user_email or "QA Evaluator"
+        notif_service = NotificationService(outbox_service=workflow_service.outbox_service)
+        await notif_service.notify_evaluated_employee(
+            session=session,
+            event=updated_event,
+            tenant_id=auth_context.qems_tenant_id,
+            evaluator_name=evaluator_name,
+            heading="Quality Evaluation Assigned to You",
+            intro=f"{evaluator_name} updated Quality Event {updated_event.event_number} with you listed as the Employee Evaluated.",
+            action_note="Open this Quality Event in Probare to review the finding and any required follow-up.",
+            in_app_title=f"Evaluation Assigned • {updated_event.event_number} ({updated_event.severity})",
+            in_app_body=(
+                f"Updated by {evaluator_name}: \"{updated_event.title}\" "
+                f"in {updated_event.process_id} ({updated_event.sop_id}). Status: {updated_event.status}."
+            ),
+            notification_type="EVALUATION_REASSIGNED",
+            email_subject=f"[Probare] Quality Evaluation Assigned ({updated_event.event_number}): {updated_event.title}",
+        )
 
+    await session.flush()
+    await session.refresh(updated_event)
     enriched = await workflow_service.event_service.enrich_events(session, [updated_event])
+    await session.commit()
     return enriched[0]
 
 @router.post(
@@ -442,6 +465,7 @@ async def transition_quality_event(
     event_id: str = Path(...),
     auth_context: AuthContext = Depends(require_project_access),
     session: AsyncSession = Depends(get_db),
+    idempotency_key: str = Depends(get_idempotency_key),
     workflow_service: WorkflowService = Depends(get_workflow_service)
 ):
     """
@@ -451,11 +475,20 @@ async def transition_quality_event(
         session=session,
         tenant_id=auth_context.qems_tenant_id,
         project_id=project_id,
-        event_id=event_id, auth_context=auth_context
+        event_id=event_id, auth_context=auth_context, lock=True
     )
     if not event:
         raise HTTPException(status_code=404, detail="Quality Event not found")
         
+    intent = operation(auth_context.qems_tenant_id, project_id, auth_context.qems_user_id,
+                       "transition", event_id, idempotency_key, transition_in.model_dump(exclude_unset=True))
+    existing = await claim(session, *intent)
+    if existing:
+        return (await workflow_service.event_service.enrich_events(session, [event]))[0]
+
+    # A replay only reads the currently visible event. For a new intent,
+    # distinguish a stale command from a genuine request to reopen a closed case.
+    await workflow_service.lock_version(session, event, transition_in.expected_version)
     from app.services.access_policy import allow_transition
     await allow_transition(session, event, auth_context.qems_user_id, transition_in.target_state)
 
@@ -468,7 +501,9 @@ async def transition_quality_event(
         reason=transition_in.reason
     )
     
-    await session.commit()
+    await complete(session, *intent, 200, {"id": event.id})
+    await session.flush()
     await session.refresh(updated_event)
     enriched = await workflow_service.event_service.enrich_events(session, [updated_event])
+    await session.commit()
     return enriched[0]

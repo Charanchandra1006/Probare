@@ -9,6 +9,7 @@ from typing import Any, Dict
 
 from app.models.quality import QualityEvent
 from app.domain.exceptions import (
+    ConcurrentModificationError,
     InvalidStateTransitionError,
     WorkflowPrerequisiteFailedError,
     UnauthorizedWorkflowActionError
@@ -18,6 +19,7 @@ from app.services.audit_service import AuditService
 from app.services.timeline_service import TimelineService
 from app.services.outbox_service import OutboxService
 from app.services.sla_service import SLAService
+from app.services.idempotency import claim, complete
 
 # Load declarative state machine
 config_path = os.path.join(os.path.dirname(__file__), '..', 'core', 'state_machine.json')
@@ -40,6 +42,14 @@ class WorkflowService:
         self.timeline_service = timeline_service
         self.outbox_service = outbox_service
 
+    @staticmethod
+    async def lock_version(session, event, expected_version):
+        actual = await session.scalar(select(QualityEvent.version).filter_by(
+            tenant_id=event.tenant_id, project_id=event.project_id, id=event.id
+        ).with_for_update())
+        if actual != expected_version or event.version != actual:
+            raise ConcurrentModificationError(event.id, "QualityEvent", expected_version, actual)
+
     async def transition_event(
         self,
         session: AsyncSession,
@@ -52,6 +62,7 @@ class WorkflowService:
         """
         Transitions a Quality Event to a new state atomically, recording audit, timeline, and outbox events.
         """
+        await self.lock_version(session, event, expected_version)
         current_state = event.status
         allowed_states = self.VALID_TRANSITIONS.get(current_state, [])
 
@@ -141,6 +152,7 @@ class WorkflowService:
                 session, event, expected_version, {"status": target_state}
             )
 
+        await session.flush([event])
         # Audit
         await self.audit_service.record_action(
             session=session,
@@ -194,29 +206,6 @@ class WorkflowService:
         parts = [tenant, project, entity, actor, action, key]
         return "workflow:" + hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
-    async def _check_idempotency(self, session: AsyncSession, idempotency_key: str, payload_hash: str):
-        from app.models.integration import IdempotencyRecord
-        res = await session.execute(select(IdempotencyRecord).filter_by(idempotency_key=idempotency_key))
-        record = res.scalars().first()
-        if record:
-            if record.request_hash != payload_hash:
-                from fastapi import HTTPException
-                raise HTTPException(status_code=409, detail="IDEMPOTENCY_CONFLICT: Same key with different payload")
-            return record
-        return None
-        
-    async def _save_idempotency(self, session: AsyncSession, idempotency_key: str, payload_hash: str, status: int, body: dict):
-        from app.models.integration import IdempotencyRecord
-        record = IdempotencyRecord(
-            id=str(uuid.uuid4()),
-            idempotency_key=idempotency_key,
-            request_hash=payload_hash,
-            response_status=status,
-            response_body=body
-        )
-        session.add(record)
-        return record
-
     @staticmethod
     def _is_valid_uuid(val: Any) -> bool:
         try:
@@ -225,14 +214,15 @@ class WorkflowService:
         except (ValueError, TypeError):
             return False
 
-    async def submit_rebuttal(self, session: AsyncSession, event: QualityEvent, category: str, explanation: str, evidence_files: list, actor_id: str, idempotency_key: str = None) -> dict:
+    async def submit_rebuttal(self, session: AsyncSession, event: QualityEvent, category: str, explanation: str, evidence_files: list, actor_id: str, idempotency_key: str = None, expected_version: int = None) -> dict:
         payload_hash = ""
         if idempotency_key:
-            payload_hash = self._generate_hash({"category": category, "explanation": explanation, "evidence_files": evidence_files})
+            payload_hash = self._generate_hash({"category": category, "explanation": explanation, "evidence_files": evidence_files, **({"expected_version": expected_version} if expected_version is not None else {})})
             scoped_key = self._actor_key(event.tenant_id, event.project_id, event.id, actor_id, "rebuttal", idempotency_key)
-            cached = await self._check_idempotency(session, scoped_key, payload_hash)
+            cached = await claim(session, scoped_key, payload_hash)
             if cached: return cached.response_body
 
+        await self.lock_version(session, event, expected_version if expected_version is not None else event.version)
         if event.status not in ("Logged", "Under Review"):
             from fastapi import HTTPException
             raise HTTPException(status_code=400, detail="Rebuttal can only be submitted when event is Logged or Under Review")
@@ -286,18 +276,19 @@ class WorkflowService:
 
         result = {"id": rebuttal.id, "status": rebuttal.status, "category": rebuttal.category}
         if idempotency_key:
-            await self._save_idempotency(session, scoped_key, payload_hash, 201, result)
+            await complete(session, scoped_key, payload_hash, 201, result)
         
         return result
 
     async def submit_decision(self, session: AsyncSession, event: QualityEvent, decision: str, rationale: str, actor_id: str, expected_version: int, idempotency_key: str = None, requires_capa_override: bool = None, override_reason: str = None) -> dict:
         payload_hash = ""
         if idempotency_key:
-            payload_hash = self._generate_hash({"decision": decision, "rationale": rationale, "override": requires_capa_override})
+            payload_hash = self._generate_hash({"decision": decision, "rationale": rationale, "override": requires_capa_override, "reason": override_reason, "version": expected_version})
             scoped_key = self._actor_key(event.tenant_id, event.project_id, event.id, actor_id, "decision", idempotency_key)
-            cached = await self._check_idempotency(session, scoped_key, payload_hash)
+            cached = await claim(session, scoped_key, payload_hash)
             if cached: return cached.response_body
             
+        await self.lock_version(session, event, expected_version)
         if event.status not in ("Under Review", "Rebuttal Pending", "QA Review", "Escalated"):
             from fastapi import HTTPException
             raise HTTPException(status_code=400, detail="Decision can only be made when Under Review, Rebuttal Pending, QA Review, or Escalated")
@@ -375,17 +366,35 @@ class WorkflowService:
 
         result = {"id": decision_rec.id, "outcome": decision, "new_status": target_state}
         if idempotency_key:
-            await self._save_idempotency(session, scoped_key, payload_hash, 201, result)
+            await complete(session, scoped_key, payload_hash, 201, result)
         return result
 
     async def submit_rca(self, session: AsyncSession, event: QualityEvent, rca_data: dict, actor_id: str, idempotency_key: str = None) -> dict:
         payload_hash = ""
         if idempotency_key:
-            payload_hash = self._generate_hash(rca_data)
+            payload_hash = self._generate_hash({k: v for k, v in rca_data.items()
+                                                if k != "expected_version" or v is not None})
             scoped_key = self._actor_key(event.tenant_id, event.project_id, event.id, actor_id, "rca", idempotency_key)
-            cached = await self._check_idempotency(session, scoped_key, payload_hash)
+            cached = await claim(session, scoped_key, payload_hash)
             if cached: return cached.response_body
 
+        # RCA also accepts a scoped event reference. Advance the parent in SQL
+        # without requiring the caller to hydrate its version for a legacy call.
+        from sqlalchemy import update
+        expected = rca_data.get("expected_version")
+        parent = update(QualityEvent).filter_by(
+            id=event.id, tenant_id=event.tenant_id, project_id=event.project_id
+        )
+        if expected is not None:
+            parent = parent.where(QualityEvent.version == expected)
+        advanced = await session.scalar(
+            parent.values(version=QualityEvent.version + 1).returning(QualityEvent.version)
+        )
+        if advanced is None:
+            actual = await session.scalar(select(QualityEvent.version).filter_by(
+                id=event.id, tenant_id=event.tenant_id, project_id=event.project_id
+            ))
+            raise ConcurrentModificationError(event.id, "QualityEvent", expected, actual)
         problem_statement = rca_data.get("problem_statement") or rca_data.get("problemStatement")
         five_whys = rca_data.get("five_whys") if rca_data.get("five_whys") is not None else rca_data.get("fiveWhys")
         fishbone = rca_data.get("fishbone")
@@ -448,17 +457,20 @@ class WorkflowService:
 
         result = {"id": rca.id, "primary_category": rca.primary_category}
         if idempotency_key:
-            await self._save_idempotency(session, scoped_key, payload_hash, 201, result)
+            await complete(session, scoped_key, payload_hash, 201, result)
         return result
 
     async def add_capa(self, session: AsyncSession, event: QualityEvent, capa_data: dict, actor_id: str, idempotency_key: str = None) -> dict:
         payload_hash = ""
         if idempotency_key:
-            payload_hash = self._generate_hash(capa_data)
+            payload_hash = self._generate_hash({k: v for k, v in capa_data.items()
+                                                if k != "expected_version" or v is not None})
             scoped_key = self._actor_key(event.tenant_id, event.project_id, event.id, actor_id, "capa", idempotency_key)
-            cached = await self._check_idempotency(session, scoped_key, payload_hash)
+            cached = await claim(session, scoped_key, payload_hash)
             if cached: return cached.response_body
 
+        await self.lock_version(session, event, capa_data.get("expected_version") or event.version)
+        event.version += 1
         owner_raw = capa_data.get("owner") or capa_data.get("owner_id")
         from app.services.access_policy import member_id
         owner_id = await member_id(session, event.tenant_id, event.project_id, owner_raw or actor_id)
@@ -507,17 +519,23 @@ class WorkflowService:
 
         result = {"id": capa.id, "title": capa.title, "status": capa.status}
         if idempotency_key:
-            await self._save_idempotency(session, scoped_key, payload_hash, 201, result)
+            await complete(session, scoped_key, payload_hash, 201, result)
         return result
         
     async def update_capa(self, session: AsyncSession, capa: Any, update_data: dict, actor_id: str, tenant_id: str, idempotency_key: str = None) -> dict:
         payload_hash = ""
         if idempotency_key:
-            payload_hash = self._generate_hash(update_data)
+            payload_hash = self._generate_hash({k: v for k, v in update_data.items()
+                                                if k != "expected_version" or v is not None})
             scoped_key = self._actor_key(tenant_id, capa.project_id, capa.id, actor_id, "capa_update", idempotency_key)
-            cached = await self._check_idempotency(session, scoped_key, payload_hash)
+            cached = await claim(session, scoped_key, payload_hash)
             if cached: return cached.response_body
 
+        parent = await session.scalar(select(QualityEvent).filter_by(
+            id=capa.quality_event_id, tenant_id=tenant_id, project_id=capa.project_id
+        ).with_for_update())
+        await self.lock_version(session, parent, update_data.get("expected_version") or parent.version)
+        parent.version += 1
         old_status = capa.status
         capa.status = update_data.get("status", capa.status)
         capa.completion_notes = update_data.get("notes", capa.completion_notes)
@@ -547,17 +565,19 @@ class WorkflowService:
 
         result = {"id": capa.id, "status": capa.status}
         if idempotency_key:
-            await self._save_idempotency(session, scoped_key, payload_hash, 200, result)
+            await complete(session, scoped_key, payload_hash, 200, result)
         return result
 
     async def submit_effectiveness(self, session: AsyncSession, event: QualityEvent, eff_data: dict, actor_id: str, idempotency_key: str = None) -> dict:
         payload_hash = ""
         if idempotency_key:
-            payload_hash = self._generate_hash(eff_data)
+            payload_hash = self._generate_hash({k: v for k, v in eff_data.items()
+                                                if k != "expected_version" or v is not None})
             scoped_key = self._actor_key(event.tenant_id, event.project_id, event.id, actor_id, "eff", idempotency_key)
-            cached = await self._check_idempotency(session, scoped_key, payload_hash)
+            cached = await claim(session, scoped_key, payload_hash)
             if cached: return cached.response_body
 
+        await self.lock_version(session, event, eff_data.get("expected_version") or event.version)
         error_rate_before = eff_data.get("errorRateBefore") if eff_data.get("errorRateBefore") is not None else eff_data.get("error_rate_before", 0.0)
         error_rate_after = eff_data.get("errorRateAfter") if eff_data.get("errorRateAfter") is not None else eff_data.get("error_rate_after", 0.0)
         recurrence_rate = eff_data.get("recurrenceRate") if eff_data.get("recurrenceRate") is not None else eff_data.get("recurrence_rate", 0.0)
@@ -626,17 +646,18 @@ class WorkflowService:
 
         result = {"id": review.id, "decision": review.decision, "new_status": target_state}
         if idempotency_key:
-            await self._save_idempotency(session, scoped_key, payload_hash, 201, result)
+            await complete(session, scoped_key, payload_hash, 201, result)
         return result
 
     async def submit_reopen(self, session: AsyncSession, event: QualityEvent, reason: str, actor_id: str, expected_version: int, idempotency_key: str = None) -> dict:
         payload_hash = ""
         if idempotency_key:
-            payload_hash = self._generate_hash({"reason": reason})
+            payload_hash = self._generate_hash({"reason": reason, "version": expected_version})
             scoped_key = self._actor_key(event.tenant_id, event.project_id, event.id, actor_id, "reopen", idempotency_key)
-            cached = await self._check_idempotency(session, scoped_key, payload_hash)
+            cached = await claim(session, scoped_key, payload_hash)
             if cached: return cached.response_body
             
+        await self.lock_version(session, event, expected_version)
         if event.status != "Closed":
             from fastapi import HTTPException
             raise HTTPException(status_code=400, detail="Only Closed events can be reopened.")
@@ -682,5 +703,5 @@ class WorkflowService:
 
         result = {"id": reopen_rec.id, "reason": reason, "new_status": "Under Review"}
         if idempotency_key:
-            await self._save_idempotency(session, scoped_key, payload_hash, 201, result)
+            await complete(session, scoped_key, payload_hash, 201, result)
         return result

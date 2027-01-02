@@ -48,7 +48,11 @@ export const SopAdvisorHub: React.FC = () => {
   const [targetEventId, setTargetEventId] = useState<string>(selectedEventId || '');
   const [customQuestion, setCustomQuestion] = useState('');
   const [isAdvising, setIsAdvising] = useState(false);
-  const [advice, setAdvice] = useState<RagAdviceResponse | null>(null);
+  const [source, setAdvice] = useState<{
+    eventId: string;
+    version: number;
+    result: RagAdviceResponse;
+  } | null>(null);
 
   useEffect(() => {
     if (selectedEventId && events.some((e) => e.id === selectedEventId)) {
@@ -57,11 +61,6 @@ export const SopAdvisorHub: React.FC = () => {
       setTargetEventId(events[0].id);
     }
   }, [events, selectedEventId, targetEventId]);
-
-  // Reset advice when active project changes so cross-project results never linger
-  useEffect(() => {
-    setAdvice(null);
-  }, [activeProjectId]);
 
   const { data: documents = [], isLoading: docsLoading } = useQuery<RagDocumentItem[]>({
     queryKey: [...scopeKey, 'ragDocuments', activeProjectId],
@@ -73,6 +72,16 @@ export const SopAdvisorHub: React.FC = () => {
     () => events.find((e) => e.id === targetEventId) || null,
     [events, targetEventId]
   );
+
+  const advice = source && source.eventId === selectedEvent?.id && source.version === selectedEvent.version
+    ? source.result : null;
+  const generation = React.useRef(0);
+  React.useLayoutEffect(() => {
+    generation.current++;
+    setAdvice(null);
+    setIsAdvising(false);
+    return () => { generation.current++; };
+  }, [activeProjectId, selectedEvent?.id, selectedEvent?.version]);
 
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -120,19 +129,21 @@ export const SopAdvisorHub: React.FC = () => {
   };
 
   const handleRunAdvisor = async () => {
-    if (!selectedEvent) return;
+    if (!selectedEvent?.version) return;
+    const request = ++generation.current;
     setIsAdvising(true);
     try {
       const res = await ragApi.adviseForEvent(selectedEvent.id, customQuestion, activeProjectId);
-      setAdvice(res);
+      if (request === generation.current) setAdvice({ eventId: selectedEvent.id, version: selectedEvent.version, result: res });
     } catch (err: any) {
+      if (request !== generation.current) return;
       addToast({
         type: 'error',
         title: 'RAG Advisor Error',
         description: err?.response?.data?.detail || err?.message || 'Failed to generate advice.',
       });
     } finally {
-      setIsAdvising(false);
+      if (request === generation.current) setIsAdvising(false);
     }
   };
 
@@ -180,7 +191,7 @@ export const SopAdvisorHub: React.FC = () => {
         recurrenceRisk: selectedEvent.severity === 'CRITICAL' || selectedEvent.severity === 'HIGH' ? '4' : '3',
         completedBy: currentUser.name,
         completedAt: new Date().toISOString().substring(0, 10),
-      });
+      }, selectedEvent.version);
     } catch {
       // Toast handled in QEMSContext mutation
     }
@@ -191,7 +202,7 @@ export const SopAdvisorHub: React.FC = () => {
     type: string;
     verification_method?: string;
   }) => {
-    if (!selectedEvent) return;
+    if (!selectedEvent || !advice) return;
     try {
       const due = new Date(Date.now() + 7 * 86400 * 1000).toISOString().substring(0, 10);
       await addCorrectiveAction(selectedEvent.id, {
@@ -371,7 +382,7 @@ export const SopAdvisorHub: React.FC = () => {
                 </label>
                 <select
                   value={targetEventId}
-                  onChange={(e) => setTargetEventId(e.target.value)}
+                  onChange={(e) => { setSelectedEventId(e.target.value); setTargetEventId(e.target.value); }}
                   className="w-full px-2.5 py-1.5 bg-qems-bg-surface border border-qems-border rounded text-xs text-qems-text-primary focus:outline-none focus:border-qems-brand"
                 >
                   {events.length === 0 ? (
@@ -419,7 +430,7 @@ export const SopAdvisorHub: React.FC = () => {
                 />
                 <button
                   type="button"
-                  disabled={!selectedEvent || isAdvising}
+                  disabled={!selectedEvent?.version || isAdvising}
                   onClick={handleRunAdvisor}
                   className="px-3.5 py-1.5 bg-qems-brand hover:bg-qems-brand-dark disabled:opacity-50 text-white rounded font-semibold flex items-center justify-center space-x-1.5 transition shrink-0"
                 >

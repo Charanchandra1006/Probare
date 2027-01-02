@@ -66,15 +66,32 @@ class OutboxWorker:
                         raise ValueError("Unknown destination")
                     recipient_email = await session.scalar(select(User.email).filter_by(
                         id=recipient, tenant_id=event.tenant_id))
+                    if payload.get("evaluated"):
+                        from app.models.integration import NotificationPreference
+                        from app.services.email_service import is_deliverable_email
+                        enabled = await session.scalar(select(NotificationPreference.email_enabled).filter_by(
+                            user_id=recipient, tenant_id=event.tenant_id))
+                        employee = await session.scalar(select(QualityEvent.employee_id).filter_by(
+                            id=event.aggregate_id, project_id=event.project_id, tenant_id=event.tenant_id))
+                        if (employee != recipient or enabled is False or recipient_email != payload.get("to_email")
+                                or not is_deliverable_email(recipient_email)):
+                            event.status = "PROCESSED"
+                            event.processed_at = current_time
+                            event.locked_at = event.locked_by = None
+                            continue
                     subject = payload.get("title") or payload.get("subject") or "Probare QEMS Notification"
                     body_text = payload.get("body", "")
-                    sent, provider = await EmailService.send_email(
+                    message = dict(
                         to_email=recipient_email,
                         subject=subject,
                         html_body=payload.get("html_body") or f"<p>{body_text}</p>",
                         text_body=body_text,
                     )
-                    success = sent or provider in ("skipped_synthetic_email", "unconfigured")
+                    if payload.get("evaluated"):
+                        sent, provider, _ = await EmailService.send_email_detailed(**message)
+                    else:
+                        sent, provider = await EmailService.send_email(**message)
+                    success = sent or provider == "skipped_synthetic_email"
                 else:
                     logger.warning(f"Unknown outbox event type: {event.event_type}")
                     success = True # Auto-complete unknown events or fail them

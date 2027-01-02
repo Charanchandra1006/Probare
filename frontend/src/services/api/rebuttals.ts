@@ -3,9 +3,10 @@ import { RebuttalRecord, DisputeCategory } from '../../types';
 
 
 export const rebuttalsApi = (apiClient: AxiosInstance, projectId: string) => ({
-  submitRebuttal: async (eventId: string, data: { category: DisputeCategory, explanation: string, evidenceFiles: any[] }): Promise<RebuttalRecord> => {
+  submitRebuttal: async (eventId: string, data: { category: DisputeCategory, explanation: string, evidenceFiles: any[], expected_version: number }): Promise<RebuttalRecord> => {
     const response = await apiClient.post(`/projects/${projectId}/quality-events/${eventId}/rebuttal`, {
       category: data.category,
+      expected_version: data.expected_version,
       explanation: data.explanation,
       evidence_files: data.evidenceFiles || [],
     });

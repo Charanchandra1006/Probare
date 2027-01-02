@@ -4,6 +4,7 @@ from datetime import datetime
 from app.schemas.quality_event import QualityEventResponse
 
 class RebuttalCreate(BaseModel):
+    expected_version: Optional[int] = Field(None, ge=1)
     category: str
     explanation: str
     evidence_files: Optional[List[str]] = Field(default_factory=list, alias="evidenceFiles")
@@ -29,6 +30,7 @@ class FishboneData(BaseModel):
     measurement: List[str] = Field(default_factory=list)
 
 class RCACreate(BaseModel):
+    expected_version: Optional[int] = Field(None, ge=1)
     problem_statement: Optional[str] = Field(None, alias="problemStatement")
     five_whys: List[FiveWhysStep] = Field(default_factory=list, alias="fiveWhys")
     fishbone: Optional[FishboneData] = None
@@ -42,6 +44,7 @@ class RCACreate(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 class CAPACreate(BaseModel):
+    expected_version: Optional[int] = Field(None, ge=1)
     title: str
     description: str
     owner: str
@@ -54,10 +57,12 @@ class CAPACreate(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 class CAPAUpdate(BaseModel):
+    expected_version: Optional[int] = Field(None, ge=1)
     status: str
     notes: Optional[str] = None
 
 class EffectivenessReviewCreate(BaseModel):
+    expected_version: Optional[int] = Field(None, ge=1)
     error_rate_before: float = Field(alias="errorRateBefore")
     error_rate_after: float = Field(alias="errorRateAfter")
     recurrence_rate: float = Field(alias="recurrenceRate")

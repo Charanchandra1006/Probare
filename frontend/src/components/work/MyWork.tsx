@@ -126,15 +126,24 @@ export const MyWork: React.FC = () => {
   };
 
   // Quick Action execution
-  const executeQuickAction = () => {
+  const executeQuickAction = async () => {
     if (!quickActionModal.event || !quickActionModal.actionType) return;
     const { event, actionType } = quickActionModal;
 
     if (actionType === 'approve') {
-      if (event.rebuttal) {
-        resolveRebuttal(event.id, 'Accept Error', quickNote || 'Dispute grounds validated via quick review.');
-      } else {
-        updateEventStatus?.(event.id, 'Closed');
+      if (!event.version || events.find(row => row.id === event.id)?.version !== event.version) {
+        addToast({ type: 'warning', title: 'Event changed. Reopen the task to review it.' });
+        return;
+      }
+      try {
+        if (event.rebuttal) {
+          await resolveRebuttal(event.id, 'Accept Error', quickNote || 'Dispute grounds validated via quick review.');
+        } else if (updateEventStatus) {
+          await updateEventStatus(event.id, 'Closed');
+        } else return;
+      } catch {
+        // Keep the note on conflict. The context reports the error.
+        return;
       }
       addToast({
         type: 'success',

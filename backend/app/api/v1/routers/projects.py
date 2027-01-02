@@ -64,7 +64,9 @@ def _format_project_code(p: Project) -> str:
 
 async def next_project_code(session: AsyncSession) -> str:
     """Return next sequential readable project ID (PRJ-10001, PRJ-10002, ...)."""
-    res = await session.execute(select(Project.project_code))
+    # Reserve one number and return its predecessor to the existing label formatter.
+    from sqlalchemy import text
+    res = await session.execute(text("SELECT 'PRJ-' || (allocate_readable_code('PRJ') - 1)::text"))
     max_num = 10000
     for raw in res.scalars().all():
         if not raw:
@@ -197,10 +199,18 @@ async def update_project(
 ):
     """Update a project's name, description, or taxonomy configuration."""
 
-    project_res = await session.execute(
-        select(Project).filter_by(id=project_id, tenant_id=auth_context.qems_tenant_id)
-    )
-    project = project_res.scalars().first()
+    # Authorization already holds SHARE. Never block upgrading two concurrent
+    # readers while assigning a missing legacy label.
+    from sqlalchemy.exc import DBAPIError
+    try:
+        project = await session.scalar(
+            select(Project).filter_by(id=project_id, tenant_id=auth_context.qems_tenant_id)
+            .with_for_update(nowait=True).execution_options(populate_existing=True)
+        )
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) == "55P03":
+            raise HTTPException(409, "Project is busy") from None
+        raise
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 

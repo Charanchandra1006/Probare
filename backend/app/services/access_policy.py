@@ -101,7 +101,11 @@ async def scoped_event(db, auth, project, event_id, capability="VIEW_QUALITY_EVE
     tenant, actor = auth.qems_tenant_id, auth.qems_user_id
     role = await project_role(db, tenant, actor, project, capability)
     event = await db.scalar(select(QualityEvent).where(
-        QualityEvent.id == event_id, event_scope(tenant, project, actor, role)).with_for_update(read=True))
+        QualityEvent.id == event_id, event_scope(tenant, project, actor, role))
+        .with_for_update(read=capability not in {
+            "SUBMIT_REBUTTAL", "REVIEW_QUALITY_EVENT", "PERFORM_RCA",
+            "MANAGE_CORRECTIVE_ACTION", "PERFORM_EFFECTIVENESS_REVIEW",
+        }).execution_options(populate_existing=True))
     if event is None:
         raise HTTPException(status_code=404, detail="Quality Event not found")
     return event

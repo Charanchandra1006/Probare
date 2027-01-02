@@ -20,7 +20,23 @@ class BulkService:
         self.audit_service = audit_service
         self.workflow_service = workflow_service
 
-    async def create_job(self, tenant_id: str, project_id: str, operation_type: str, submitted_by: str, filter_criteria: Dict[str, Any], operation_payload: Dict[str, Any]) -> BulkOperationJob:
+    async def submit(self, key, **kwargs):
+        from app.services.idempotency import claim, operation
+        tenant, actor, project = kwargs["tenant_id"], kwargs["submitted_by"], kwargs["project_id"]
+        capability = "EXPORT" if kwargs["operation_type"] == "export" else "EDIT_QUALITY_EVENT"
+        await project_role(self.db, tenant, actor, project, capability)
+        intent = operation(tenant, project, actor, "bulk", None, key, kwargs)
+        existing = await claim(self.db, *intent)
+        if existing:
+            job = await self.db.scalar(select(BulkOperationJob).filter_by(
+                tenant_id=tenant, project_id=project, submitted_by=actor, id=existing.response_body["id"]
+            ))
+            if not job:
+                deny()
+            return job, True
+        return await self.create_job(**kwargs, intent=intent), False
+
+    async def create_job(self, tenant_id: str, project_id: str, operation_type: str, submitted_by: str, filter_criteria: Dict[str, Any], operation_payload: Dict[str, Any], *, intent=None) -> BulkOperationJob:
         if operation_type not in {"export", "assign", "status_update"}:
             deny()
         capability = "EXPORT" if operation_type == "export" else "EDIT_QUALITY_EVENT"
@@ -45,7 +61,7 @@ class BulkService:
             stmt = stmt.filter(QualityEvent.status.in_(filter_criteria["status"]))
             
         events = (await self.db.execute(stmt)).scalars().all()
-        target_ids = [e.id for e in events]
+        target_ids = {e.id: e.version for e in events}
         
         job = BulkOperationJob(
             id=job_id,
@@ -68,10 +84,14 @@ class BulkService:
                 tenant_id=tenant_id,
                 job_id=job_id,
                 entity_id=eid,
+                expected_version=target_ids[eid] if operation_type != "export" else None,
                 success=False # default
             )
             self.db.add(item)
             
+        if intent:
+            from app.services.idempotency import complete
+            await complete(self.db, *intent, 202, {"id": job.id})
         await self.db.commit()
         await self.db.refresh(job)
         return job
@@ -118,6 +138,8 @@ class BulkService:
             new_val = {}
             try:
                 async with self.db.begin_nested():
+                    if item.expected_version is not None and item.expected_version != event.version:
+                        raise ValueError("Concurrent modification")
                     if job.operation_type == "status_update":
                         target_status = job.operation_payload.get("target_status")
                         await allow_transition(self.db, event, job.submitted_by, target_status)
@@ -139,6 +161,7 @@ class BulkService:
                                                       job.operation_payload.get("assignee_id"))
                         old_val = {"assignee_id": event.owner_id}
                         event.owner_id = assignee_id
+                        event.version += 1
                         new_val = {"assignee_id": assignee_id}
 
                     elif job.operation_type == "export":

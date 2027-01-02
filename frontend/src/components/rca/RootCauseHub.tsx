@@ -82,14 +82,18 @@ export const RootCauseHub: React.FC = () => {
   const [saving, setSaving] = useState(false);
 
   // Initialize once per event so polling preserves in-progress RCA edits.
-  const initialized = React.useRef<string | undefined>(undefined);
-  useEffect(() => {
-    if (!activeEvent) {
-      initialized.current = undefined;
-      return;
-    }
-    if (initialized.current === activeEvent.id) return;
-    initialized.current = activeEvent.id;
+  const [draft, setDraft] = useState(activeEvent);
+  const stale = !draft?.version || draft.id !== activeEvent?.id || draft.version !== activeEvent.version;
+  const suggestion = React.useRef(0);
+  React.useLayoutEffect(() => {
+    suggestion.current++;
+    setAiLoading(false);
+    return () => { suggestion.current++; };
+  }, [activeEvent?.id, activeEvent?.version]);
+
+  const loadDraft = React.useCallback(() => {
+    setDraft(activeEvent);
+    if (!activeEvent) return;
     setWhys(extractWhys(activeEvent.rca));
     setFishbone((activeEvent.rca?.fishboneCategory as FishboneCategory) || 'Process');
     setPrimaryCause(activeEvent.rca?.primaryCategory || activeEvent.rootCause || 'Process Gap');
@@ -97,6 +101,12 @@ export const RootCauseHub: React.FC = () => {
     setRecurrenceRisk(Number(activeEvent.rca?.recurrenceRisk || 3) || 3);
     setPreventativeMeasure(activeEvent.rca?.preventativeMeasure || '');
   }, [activeEvent]);
+  const initialized = React.useRef<string | undefined>(undefined);
+  React.useLayoutEffect(() => {
+    if (initialized.current === activeEvent?.id) return;
+    initialized.current = activeEvent?.id;
+    loadDraft();
+  }, [activeEvent?.id, loadDraft]);
 
   const analyzedCount = (events || []).filter((e) => Boolean(e.rca || e.rootCause)).length;
   const pendingCount = (events || []).length - analyzedCount;
@@ -112,6 +122,8 @@ export const RootCauseHub: React.FC = () => {
 
   const handleAiSuggest = async () => {
     if (!activeEvent) return;
+    if (stale) return;
+    const request = ++suggestion.current;
     setAiLoading(true);
     try {
       const data = await aiApi.rca({
@@ -120,6 +132,7 @@ export const RootCauseHub: React.FC = () => {
         errorType: activeEvent.errorType,
         employeeExplanation: activeEvent.rebuttal?.explanation,
       });
+      if (request !== suggestion.current) return;
       if (data.fiveWhys && data.fiveWhys.length > 0) {
         const nextWhys = [...data.fiveWhys];
         while (nextWhys.length < 5) nextWhys.push('');
@@ -132,6 +145,7 @@ export const RootCauseHub: React.FC = () => {
         });
       }
     } catch {
+      if (request !== suggestion.current) return;
       setWhys([
         `Why 1: Deviation occurred during ${activeEvent.processArea} (${activeEvent.title}).`,
         `Why 2: Required check under ${activeEvent.sopId || 'standard SOP'} was skipped or incomplete.`,
@@ -146,13 +160,13 @@ export const RootCauseHub: React.FC = () => {
         description: 'Structured 5 Whys populated for review.',
       });
     } finally {
-      setAiLoading(false);
+      if (request === suggestion.current) setAiLoading(false);
     }
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeEvent) return;
+    if (!activeEvent || stale) return;
     const filledWhys = whys.map((w) => w.trim()).filter(Boolean);
     if (filledWhys.length < 3) {
       addToast({
@@ -181,7 +195,9 @@ export const RootCauseHub: React.FC = () => {
         completedBy: currentUser.name,
         completedAt: new Date().toISOString().substring(0, 16),
       };
-      await saveRCA(activeEvent.id, payload);
+      await saveRCA(activeEvent.id, payload, draft.version);
+    } catch {
+      // Keep all fields on conflict. The mutation reports the error.
     } finally {
       setSaving(false);
     }
@@ -333,7 +349,7 @@ export const RootCauseHub: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleAiSuggest}
-                    disabled={aiLoading}
+                    disabled={aiLoading || stale}
                     className="px-2.5 py-1.5 bg-qems-brand-light border border-qems-brand text-qems-brand-dark rounded text-xs font-semibold inline-flex items-center space-x-1.5"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
@@ -353,6 +369,12 @@ export const RootCauseHub: React.FC = () => {
                 </div>
               </div>
 
+              {stale && (
+                <div role="alert" className="text-sm text-amber-800">
+                  The event changed. Copy any draft text you want to keep before replacing it.{' '}
+                  <button type="button" className="underline" onClick={loadDraft}>Load latest RCA</button>
+                </div>
+              )}
               {/* Ishikawa 6M Selector */}
               <div className="space-y-1.5">
                 <label className="block text-[11px] font-bold text-qems-text-secondary uppercase tracking-wider">
@@ -475,7 +497,7 @@ export const RootCauseHub: React.FC = () => {
                 </span>
                 <button
                   type="submit"
-                  disabled={saving}
+                  disabled={saving || stale || aiLoading}
                   className="px-3.5 py-1.5 bg-qems-brand hover:bg-qems-brand-dark disabled:opacity-60 text-white rounded text-xs font-semibold inline-flex items-center space-x-1.5 transition"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />

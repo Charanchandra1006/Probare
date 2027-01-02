@@ -89,6 +89,10 @@ class NotificationService:
         recipient_id = getattr(event, "employee_id", None)
         if not recipient_id:
             return None
+        if self.outbox_service and not await session.scalar(
+            visible_event_ids(tenant_id, recipient_id, event.project_id).where(QualityEvent.id == event.id)
+        ):
+            return None
 
         user_res = await session.execute(
             select(User).filter_by(id=recipient_id, tenant_id=tenant_id)
@@ -142,6 +146,14 @@ class NotificationService:
             action_note=action_note,
         )
         subject = email_subject or f"[Probare] {in_app_title}"
+        if self.outbox_service:
+            await self.outbox_service.dispatch(
+                session, "SEND_EMAIL", "QualityEvent", event.id,
+                {"user_id": recipient.id, "evaluated": True, "to_email": recipient.email,
+                 "subject": subject, "html_body": html_body, "body": text_body},
+                tenant_id, event.project_id,
+                f"evaluation:{event.id}:{event.version}:{notification_type}:{recipient.id}",
+            )
         return {
             "user_id": recipient.id,
             "tenant_id": tenant_id,
@@ -227,6 +239,10 @@ class NotificationService:
         
     @classmethod
     async def _fan_out(cls, session: AsyncSession, event: NotificationEvent):
+        # Evaluation messages have one explicit recipient and preference-aware
+        # delivery. Generic rules must never broaden or duplicate this audience.
+        if event.event_type in {"EVALUATION_LOGGED", "EVALUATION_REASSIGNED", "EVALUATION_DECISION"}:
+            return
         # Find applicable rules for this tenant and event_type
         stmt = select(NotificationRule).filter_by(
             tenant_id=event.tenant_id,

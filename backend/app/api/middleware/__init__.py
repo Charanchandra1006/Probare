@@ -31,12 +31,16 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         request.state.request_id = request_id
         request.state.correlation_id = correlation_id
 
+        from app.models.integration import audit_request_id
+        token = audit_request_id.set(request_id)
         start_time = time.perf_counter()
         try:
             response = await call_next(request)
         except Exception as exc:
             from app.api.errors import global_exception_handler
             response = await global_exception_handler(request, exc)
+        finally:
+            audit_request_id.reset(token)
         duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
         response.headers["X-Request-ID"] = request_id
