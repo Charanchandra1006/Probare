@@ -28,6 +28,7 @@
 !alembic/versions/k1f2a3b4c5d6_identity.py
 !alembic/versions/l2a3b4c5d6e7_derived.py
 !alembic/versions/m3a4b5c6d7e8_graph.py
+!alembic/versions/n4b5c6d7e8f9_atomic.py
 !app/api/deps/auth.py
 !app/api/deps/idempotency.py
 !app/api/deps/rate_limiter.py
@@ -115,6 +116,7 @@
 !app/services/email_service.py
 !app/services/evidence_service.py
 !app/services/graph_inbox.py
+!app/services/idempotency.py
 !app/services/identity.py
 !app/services/microsoft_subscription_service.py
 !app/services/nl_search_service.py
