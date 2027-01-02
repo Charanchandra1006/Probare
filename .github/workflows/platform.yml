@@ -10,7 +10,6 @@ jobs:
         working-directory: frontend
     env:
       VITE_API_URL: http://127.0.0.1:1
-      VITE_CLERK_PUBLISHABLE_KEY: pk_test_cGhhc2UwLmludmFsaWQk
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,7 +22,11 @@ jobs:
           npm ci --no-audit --no-fund
       - run: npm run typecheck
       - run: npm test
-      - run: npm run build
+      - name: Build web bundle with an inert Clerk origin
+        shell: pwsh
+        run: |
+          $env:VITE_CLERK_PUBLISHABLE_KEY = 'pk_test_' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes('phase0.invalid$'))
+          npm run build
       - run: npm run build:electron
       - run: node ../engineering/production/ai_browser.cjs
       - run: node ../engineering/production/client_browser.cjs

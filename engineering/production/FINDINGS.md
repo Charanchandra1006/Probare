@@ -2,6 +2,10 @@
 
 **Hold broad release.** M01 has a [locally verified Phase 1A patch](PHASE_1A.md). Deployed exposure remains unknown and M02 is still urgent. Baseline source review at `22fc4932fe7c724f2dafa2fd0424bc4060f25c0e` on `optimization/probare-production`. See the [baseline](BASELINE.md), [inventory](INVENTORY.md), [gate definitions](TEST_PLAN.md) and [pending owner decisions](POLICY_DECISIONS.md).
 
+## Phase 2A CI qualification
+
+[Run 53234996584 at e39a1c53](PHASE_2A.md) partially verifies M09/M10 on Linux. Image build, non-root smoke, exclusion, migrations, production boot and image secret scanning passed. The checkout scan failed remotely. The pending workflow change replaces one locally reproduced synthetic fixture false positive with build-time generation. Pinned Trivy passed locally without exclusions. Image advisory rows and backend failed node IDs require sanitized CI output. M13 remains blocked by the full npm audit and failing backend suite. Local Windows comparison retained the exact 315 outcomes, 304 passed and 11 historical failures. No claim of identical Linux failures. G1 and G2 stay open.
+
 ## Phase 2A local evidence
 
 See [the 2A checkpoint and rollback checklist](PHASE_2A.md) for updated M09-M13 and minimum M33 evidence at 0ce92515d55b29ecb2c0286cbec5a2b65d50a81f. All six remain partial. G1 and G2 remain open.
