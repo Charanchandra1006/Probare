@@ -217,7 +217,7 @@ function ProjectProvider({ children, ...workspace }: React.PropsWithChildren<Wor
     const id = `toast-${Date.now()}`;
     const normalized: ToastMessage = { id, type: toast.type || 'info', title: toast.title || 'Notification', description: toast.description || toast.message || '' };
     setToasts(prev => [...prev.slice(-4), normalized]);
-    if (window.qems?.notifications) window.qems.notifications.show('Probare', 'Check your workspace for updates.');
+    if (window.qems?.notifications) void window.qems.notifications.show().catch(() => {});
     setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 4500);
   }, [current]);
   const removeToast = (id: string) => setToasts(prev => prev.filter(t => t.id !== id));

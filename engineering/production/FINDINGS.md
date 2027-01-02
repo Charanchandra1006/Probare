@@ -2,6 +2,10 @@
 
 **Hold broad release.** M01 has a [locally verified Phase 1A patch](PHASE_1A.md). Deployed exposure remains unknown and M02 is still urgent. Baseline source review at `22fc4932fe7c724f2dafa2fd0424bc4060f25c0e` on `optimization/probare-production`. See the [baseline](BASELINE.md), [inventory](INVENTORY.md), [gate definitions](TEST_PLAN.md) and [pending owner decisions](POLICY_DECISIONS.md).
 
+## Phase 2B desktop hold
+
+[M32 evidence and rollback](PHASE_2B.md) at 574b7071 supersedes the historical desktop row below. P1, P0 if unsafe desktop shipped. A10 High and DESK-01 P1 remain partial. Local guarded suite 315/315 and clean client checks passed. Native offline access stays disabled. Full audit, image advisory, signed Windows lifecycle, provider parity and owner review of retained data block distribution.
+
 ## Phase 2A backend quality checkpoint
 
 [Guarded comparison at ad8c31c6](PHASE_2A.md#phase-2a-backend-quality-checkpoint) reproduced 304/315 and verified 315/315 on Windows with identical node IDs. Security regression passed 186/186. M13 (A23, OPS-01, UI-02) remains partial. Run 53236766334 passed both secret scans and Linux image smoke, with Linux backend, full npm audit and image advisory gates still red on the base. M24 (DATA-03) has verified local fixes for policy inserts and stage selection, with cross-client semantics still open. Corrected fixtures and stronger checks for scoped denial, evidence, sync and health do not close M02, M08, M11, M12, M20 or M21. No production evidence or release approval.

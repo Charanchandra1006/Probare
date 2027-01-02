@@ -132,8 +132,7 @@ export const EvidenceGallery: React.FC = () => {
 
   const handleDownload = async (eventId: string, evidenceId: string, fileName: string) => {
     try {
-      const url = await evidenceApi.getDownloadUrl(eventId, evidenceId, false);
-      isCurrent() && window.open(url, '_blank', 'noopener,noreferrer');
+      await evidenceApi.open(eventId, evidenceId, fileName, false, isCurrent);
       addToast({
         type: 'info',
         title: 'Evidence Download Ready',
@@ -391,11 +390,19 @@ export const EvidenceGallery: React.FC = () => {
               <div className="flex items-center space-x-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => isCurrent() && window.open(modalItem.url, '_blank', 'noopener,noreferrer')}
+                  onClick={() => {
+                    if (!window.qems) {
+                      if (isCurrent()) window.open(modalItem.url, '_blank', 'noopener,noreferrer');
+                      return;
+                    }
+                    const item = modalItem.item;
+                    void evidenceApi.open(item.eventId, item.id, item.fileName, true, isCurrent)
+                      .catch(() => addToast({type:'error', title:'Preview unavailable'}));
+                  }}
                   className="px-2.5 py-1 border border-qems-border rounded text-xs font-medium text-qems-text-secondary hover:bg-qems-bg-white inline-flex items-center space-x-1"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Open Tab</span>
+                  <span>{window.qems ? 'Expand' : 'Open Tab'}</span>
                 </button>
                 <button
                   type="button"
@@ -433,6 +440,7 @@ export const EvidenceGallery: React.FC = () => {
               ) : modalItem.item.type === 'pdf' || modalItem.item.fileName.toLowerCase().endsWith('.pdf') ? (
                 <iframe
                   src={modalItem.url}
+                  sandbox={window.qems ? '' : undefined}
                   title={modalItem.item.fileName}
                   className="w-full h-[75vh] rounded border border-qems-border bg-white"
                 />

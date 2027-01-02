@@ -251,62 +251,9 @@ export const NewErrorModal: React.FC = () => {
     }
   };
 
-  const handleNativeFileUpload = async () => {
-    if (window.qems?.files) {
-      const filePaths = await window.qems.files.open({
-        properties: ["openFile", "multiSelections"],
-        filters: [
-          {
-            name: "Evidence",
-            extensions: ["mp3", "wav", "png", "jpg", "jpeg", "pdf"],
-          },
-        ],
-      });
-      if (filePaths && filePaths.length > 0) {
-        // Extract just the filenames from the paths
-        const names = filePaths.map((p) => p.split(/[/\\]/).pop() || p);
-        setUploadedFiles((prev) => [...prev, ...names]);
-        addToast({
-          type: "info",
-          title: "Evidence Attached",
-          description: `${names.length} file(s) added via native picker.`,
-        });
-      }
-    }
-  };
-
-  // Paste handler
+  // Chromium delivers only files chosen by the user or supplied with this paste.
   const handlePaste = useCallback(
-    async (e: ClipboardEvent) => {
-      // If native electron clipboard is available and user presses Ctrl+V
-      if (window.qems?.clipboard) {
-        const imgDataUrl = await window.qems.clipboard.readImage();
-        if (imgDataUrl) {
-          try {
-            const blob = await (await fetch(imgDataUrl)).blob();
-            const fileName = `pasted-image-${Date.now()}.png`;
-            const pastedFile = new File([blob], fileName, {
-              type: "image/png",
-            });
-            setAttachedFiles((prev) => [...prev, pastedFile]);
-            setUploadedFiles((prev) => [...prev, fileName]);
-            addToast({
-              type: "info",
-              title: "Clipboard Image Attached",
-              description: "Image pasted directly from clipboard.",
-            });
-          } catch {
-            addToast({
-              type: "warning",
-              title: "Clipboard Paste Failed",
-              description: "Could not read image data from clipboard.",
-            });
-          }
-          return; // Handled by Electron
-        }
-      }
-
-      // Fallback to browser standard paste
+    (e: ClipboardEvent) => {
       if (
         e.clipboardData &&
         e.clipboardData.files &&

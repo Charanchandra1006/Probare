@@ -14,7 +14,7 @@ async function main() {
       import('./src/main.tsx');
     `, resolveDir: process.cwd() },
     bundle: true, write: false, minify: true, jsx:"automatic", loader:{".css":"empty"},
-    define: {"import.meta.env": JSON.stringify({MODE:"testing", VITE_API_URL:"http://127.0.0.1:1",
+    define: {"import.meta.env": JSON.stringify({MODE:"testing", VITE_DESKTOP_EVIDENCE_BASE_URL:"https://storage.invalid/bucket/", VITE_API_URL:"http://127.0.0.1:1",
       VITE_CLERK_PUBLISHABLE_KEY:"synthetic"})},
     plugins: [{name:"identity", setup(b) {
       b.onResolve({filter:/^@clerk\/clerk-react$/},()=>({namespace:"fixture",path:"clerk"}));
@@ -77,6 +77,7 @@ async function main() {
         const row = {id:"row-"+project,title:"record-"+who+project,status:"Logged",employee_id:"local-"+who};
         data = config.method==="get" ? [row] : row;
       } else if (u==="/notifications") data=[{id:"note",title:"note-"+who+config.params.project_id,message:"inert"}];
+      if (u.endsWith("/evidence/doc/download")) data={download_url:window.objectUrl};
       if (window.hold?.(config)) await new Promise(resolve=>window.release.push(resolve));
       if (window.deny?.(config)) throw {config,response:{status:window.code,data:{}}};
       return {data,status:200,headers:{},config};
@@ -107,6 +108,81 @@ async function main() {
     step(1);
     await wait(()=>ready("one","A"));
     check(text().includes("Administration") && text().includes("person-one"));
+    // Exercise Chromium FileLists without touching the OS clipboard or disk.
+    let notices=0;
+    window.qems={notifications:{show:async (...args)=>{if (!args.length) notices++;}}};
+    workspace.setIsNewErrorModalOpen(true);
+    const picker=()=>document.querySelector('input[type=file][multiple]');
+    await wait(()=>picker());
+    await pause();
+    const chosen=new DataTransfer(), pasted=new DataTransfer();
+    chosen.items.add(new File(["fixture"],"chosen.txt",{type:"text/plain"}));
+    picker().files=chosen.files;
+    picker().dispatchEvent(new Event("change",{bubbles:true}));
+    pasted.items.add(new File(["fixture"],"paste.png",{type:"image/png"}));
+    dispatchEvent(new ClipboardEvent("paste",{clipboardData:pasted}));
+    await wait(()=>text().includes("chosen.txt") && text().includes("paste.png"));
+    check(notices===2);
+    const open=(inline,name="inert.txt")=>workspace.api.evidenceApi.open("row-A","doc",name,inline,workspace.current);
+    window.objectUrl="https://storage.invalid/bucket/tenant/test/project/B/event/row-A/evidence/doc/blob?fixture";
+    check(await open(true).then(()=>false,()=>true));
+    window.objectUrl=objectUrl.replace("/B/","/A/");
+    const priorFetch=window.fetch, priorClick=HTMLAnchorElement.prototype.click;
+    const saved=[];
+    let fetches=0, downloadSignal, finishResponse;
+    let reply=()=>new Response("inert");
+    window.fetch=async (url,opts)=>{
+      check(url===objectUrl && opts.credentials==="omit" && opts.redirect==="error" &&
+        opts.cache==="no-store" && opts.referrerPolicy==="no-referrer");
+      check(opts.signal instanceof AbortSignal && !opts.signal.aborted);
+      downloadSignal=opts.signal;
+      fetches++;
+      return reply();
+    };
+    HTMLAnchorElement.prototype.click=function(){
+      check(this.href.startsWith("blob:"));
+      saved.push(this.download);
+    };
+    const rejects=async (operation,message)=>check(await operation.then(()=>false,error=>error.message===message));
+    for (const name of ["../bad.txt","file.exe","CON .pdf","LPT\u00B2.txt","CONOUT$.txt",
+        'bad<name>.txt','bad"name.txt',"bad|name.txt","bad?name.txt","bad*name.txt"]) {
+      await rejects(open(false,name),"Invalid evidence filename");
+    }
+    check(fetches===0 && saved.length===0);
+    await open(false,"Case evidence (1).PDF");
+    check(saved.length===1 && saved[0]==="Case evidence (1).PDF");
+
+    const limit=25*1024*1024;
+    reply=()=>new Response("declared oversize",{headers:{"Content-Length":String(limit+1)}});
+    await rejects(open(false),"Download unavailable");
+    check(saved.length===1);
+    reply=()=>new Response("partial",{status:206});
+    await rejects(open(false),"Download unavailable");
+    reply=()=>new Response("failed",{status:403});
+    await rejects(open(false),"Download unavailable");
+    const chunk=new Uint8Array(1024*1024);
+    for(const declaredLength of [null,"1"]){
+      let pulled=0, cancelled=false;
+      reply=()=>new Response(new ReadableStream({
+        pull(controller){
+          pulled++;
+          controller.enqueue(chunk);
+          if(pulled===30) controller.close();
+        },
+        cancel(){cancelled=true;}
+      }),{headers:declaredLength===null ? {} : {"Content-Length":declaredLength}});
+      await rejects(open(false),"Download too large");
+      check(cancelled && pulled>=26 && pulled<30 && saved.length===1);
+    }
+    reply=()=>new Response(new Uint8Array(limit),{headers:{"Content-Length":String(limit)}});
+    await open(false);
+    check(saved.length===2 && saved[1]==="inert.txt");
+    reply=()=>new Promise(resolve=>{finishResponse=resolve;});
+    const lateDownload=open(false);
+    await wait(()=>finishResponse);
+    await open(true);
+    check(document.querySelector("dialog iframe")?.getAttribute("sandbox")==="");
+    delete window.qems;
     const old=workspace, oldCache=cache;
     check(oldCache.getQueryCache().getAll().every(q=>old.scopeKey.every((v,i)=>q.queryKey[i]===v)));
     step(2);
@@ -117,7 +193,15 @@ async function main() {
     check(oldCache.getMutationCache().getAll().every(m=>old.scopeKey.every((v,i)=>m.options.mutationKey[i]===v)));
     switchTo("B");
     await wait(()=>ready("one","B"));
+    check(downloadSignal.aborted);
+    finishResponse(new Response("late response"));
+    await lateDownload;
+    check(saved.length===2);
+    window.fetch=priorFetch;
+    HTMLAnchorElement.prototype.click=priorClick;
     check(!old.current() && !text().includes("Administration") && workspace.currentRole==="Frontline Employee");
+    check(!document.querySelector("dialog iframe"));
+    check(!text().includes("chosen.txt") && !text().includes("paste.png"));
     check(!oldCache.getQueryCache().getAll().length && !oldCache.getMutationCache().getAll().length);
     resume(); await read; check(await write);
     check(ready("one","B") && !calls.some(x=>x.u.includes("/B/") && x.config.method==="post"));

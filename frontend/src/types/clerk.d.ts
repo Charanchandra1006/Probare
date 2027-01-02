@@ -3,6 +3,6 @@ export {};
 declare global {
   interface Window {
     Clerk?: any;
-    qems?: any;
+    qems?: import("../../electron/types").QEMSAPI;
   }
 }

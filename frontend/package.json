@@ -13,13 +13,15 @@
     "lint": "biome lint --reporter=summary src electron",
     "typecheck": "tsc --noEmit",
     "test": "tsx tests/production-readiness.test.ts",
-    "build:electron": "esbuild electron/main.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/main.cjs && esbuild electron/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/preload.cjs",
+    "build:electron": "node electron/build.mjs",
     "dev:electron": "cross-env NODE_ENV=development npm run build:electron && concurrently \"vite --port 5173\" \"wait-on tcp:5173 && electron .\"",
-    "build:app": "npm run build && npm run build:electron && electron-builder"
+    "build:app": "npm audit --audit-level=high && npm run build && npm run build:electron -- --release && electron-builder --publish never"
   },
   "build": {
     "appId": "com.qems.desktop",
     "productName": "QEMS Desktop",
+    "forceCodeSigning": true,
+    "files": ["dist/**/*", "dist-electron/main.cjs", "dist-electron/preload.cjs"],
     "directories": {
       "output": "dist-app"
     },

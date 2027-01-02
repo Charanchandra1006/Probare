@@ -24,7 +24,6 @@
     "noEmit": true
   },
   "exclude": [
-    "electron",
     "dist",
     "dist-electron"
   ]

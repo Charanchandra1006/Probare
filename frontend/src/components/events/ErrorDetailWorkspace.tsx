@@ -839,12 +839,7 @@ export const ErrorDetailWorkspace: React.FC = () => {
                         type="button"
                         onClick={async () => {
                           try {
-                            const url = await evidenceApi.getDownloadUrl(
-                              event.id,
-                              evItem.id,
-                              true,
-                            );
-                            isCurrent() && window.open(url, "_blank", "noopener,noreferrer");
+                            await evidenceApi.open(event.id, evItem.id, evItem.fileName, true, isCurrent);
                           } catch (err: any) {
                             addToast({
                               type: "error",
@@ -865,12 +860,7 @@ export const ErrorDetailWorkspace: React.FC = () => {
                         type="button"
                         onClick={async () => {
                           try {
-                            const url = await evidenceApi.getDownloadUrl(
-                              event.id,
-                              evItem.id,
-                              false,
-                            );
-                            isCurrent() && window.open(url, "_blank", "noopener,noreferrer");
+                            await evidenceApi.open(event.id, evItem.id, evItem.fileName, false, isCurrent);
                           } catch (err: any) {
                             addToast({
                               type: "error",
