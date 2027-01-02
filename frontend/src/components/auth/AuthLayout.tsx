@@ -44,6 +44,15 @@ export const AuthLayout: React.FC<{ children: React.ReactNode; title: string; su
       {/* Right Panel - Form Container */}
       <div className="flex flex-1 flex-col justify-center py-12 px-4 sm:px-6 lg:px-20 xl:px-24 relative bg-qems-bg-white ">
         <div className="mx-auto w-full max-w-sm lg:w-96">
+          <div className="mb-8 flex items-center justify-between">
+            <a
+              href="/"
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-qems-text-muted hover:text-qems-text-primary transition-colors"
+            >
+              &larr; Back to home
+            </a>
+          </div>
+
           <div className="mb-8 lg:hidden flex items-center space-x-3">
             <div className="w-8 h-8 flex items-center justify-center">
               <svg width="100%" height="100%" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">

@@ -10,3 +10,8 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv
 }
+
+declare module '*.wgsl' {
+  const code: import('vgpu').ShaderSource;
+  export default code;
+}

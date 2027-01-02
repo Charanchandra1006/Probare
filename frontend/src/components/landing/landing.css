@@ -1,0 +1,152 @@
+/* Scoped styles for the Probare marketing landing page so the main QEMS app theme is unaffected */
+
+.probare-landing {
+  background-color: #030303;
+  color: #ffffff;
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+  scroll-behavior: smooth;
+}
+
+.probare-landing h1,
+.probare-landing h2,
+.probare-landing h3,
+.probare-landing h4,
+.probare-landing h5,
+.probare-landing h6 {
+  font-family: var(--font-display);
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+
+.probare-landing h1 {
+  font-size: clamp(3.5rem, 8vw, 120px);
+  line-height: 0.85;
+  font-weight: 500;
+  letter-spacing: -0.05em;
+}
+
+.probare-landing h2 {
+  font-size: clamp(2.5rem, 5vw, 4.5rem);
+  line-height: 0.95;
+  font-weight: 500;
+  letter-spacing: -0.04em;
+}
+
+.probare-landing h3 {
+  font-size: clamp(1.875rem, 3vw, 2.25rem);
+  font-weight: 500;
+  letter-spacing: -0.03em;
+}
+
+.probare-landing :focus-visible {
+  outline: 1px solid rgba(255, 255, 255, 0.2) !important;
+  outline-offset: 2px !important;
+}
+
+.probare-landing .glass {
+  background-color: rgba(10, 10, 10, 0.5);
+  backdrop-filter: blur(40px);
+  -webkit-backdrop-filter: blur(40px);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  box-shadow: var(--shadow-glass);
+}
+
+.probare-landing .text-gradient {
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  background-image: linear-gradient(to bottom, #ffffff, #ffffff, rgba(255, 255, 255, 0.4));
+}
+
+.probare-landing .bg-noise {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)' opacity='0.04'/%3E%3C/svg%3E");
+}
+
+.probare-landing .ambient-orb {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(120px);
+  animation: probare-float 20s infinite ease-in-out alternate;
+  opacity: 0.15;
+}
+
+.probare-landing .ambient-orb-1 {
+  width: 600px;
+  height: 600px;
+  background: #ffffff;
+  top: -100px;
+  left: -100px;
+  animation-delay: 0s;
+}
+
+.probare-landing .ambient-orb-2 {
+  width: 800px;
+  height: 800px;
+  background: rgba(255, 255, 255, 0.5);
+  bottom: -200px;
+  right: -200px;
+  animation-delay: -5s;
+}
+
+@keyframes probare-float {
+  0% {
+    transform: translate(0, 0) scale(1);
+  }
+  100% {
+    transform: translate(100px, 150px) scale(1.2);
+  }
+}
+
+.probare-landing .perspective-grid {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 50vh;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+  background-size: 50px 50px;
+  transform: perspective(500px) rotateX(60deg) translateY(100px) translateZ(-200px);
+  transform-origin: bottom center;
+  mask-image: linear-gradient(to top, black, transparent);
+  -webkit-mask-image: linear-gradient(to top, black, transparent);
+}
+
+.probare-landing .perspective-app {
+  transform: perspective(2000px) rotateX(10deg) rotateY(-5deg) rotateZ(1deg);
+  transition: transform 0.5s ease-out;
+  transform-style: preserve-3d;
+}
+
+.probare-landing .perspective-app:hover {
+  transform: perspective(2000px) rotateX(0deg) rotateY(0deg) rotateZ(0deg);
+}
+
+html.probare-landing-active {
+  scroll-behavior: smooth;
+  background-color: #030303;
+}
+
+html.probare-landing-active::-webkit-scrollbar {
+  width: 6px;
+}
+
+html.probare-landing-active::-webkit-scrollbar-track {
+  background: #030303;
+}
+
+html.probare-landing-active::-webkit-scrollbar-thumb {
+  background: #222222;
+  border-radius: 3px;
+}
+
+html.probare-landing-active::-webkit-scrollbar-thumb:hover {
+  background: #444444;
+}

@@ -188,6 +188,7 @@ import { ReactQueryDevtools } from '@tanstack/react-query-devtools';
 import { ClerkProvider, SignedIn, SignedOut } from '@clerk/clerk-react';
 import { Login } from './components/auth/Login';
 import { Register } from './components/auth/Register';
+import { LandingPage } from './components/landing/LandingPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -204,6 +205,14 @@ const clerkPubKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY || '';
 const AuthRouter = () => {
   const [currentPath, setCurrentPath] = React.useState(window.location.pathname);
 
+  const navigate = React.useCallback((path: string) => {
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, '', path);
+      setCurrentPath(path);
+      window.scrollTo(0, 0);
+    }
+  }, []);
+
   useEffect(() => {
     const handleLocationChange = () => setCurrentPath(window.location.pathname);
     window.addEventListener('popstate', handleLocationChange);
@@ -219,7 +228,7 @@ const AuthRouter = () => {
       document.title = 'Sign In — Probare QEMS';
       if (canonical) canonical.href = 'https://probare.vercel.app/login';
     } else {
-      document.title = 'Probare — Enterprise Quality & Error Management System (QEMS)';
+      document.title = 'Probare | Quality Control & Error Management Software';
       if (canonical) canonical.href = 'https://probare.vercel.app/';
     }
   }, [currentPath]);
@@ -232,8 +241,8 @@ const AuthRouter = () => {
     return <Register />;
   }
   
-  // Default unauthenticated fallback
-  return <Login />;
+  // Default unauthenticated route: marketing landing page
+  return <LandingPage onNavigate={navigate} />;
 };
 
 export default function App() {

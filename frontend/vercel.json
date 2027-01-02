@@ -30,7 +30,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!assets/|robots\\.txt|sitemap\\.xml|site\\.webmanifest|og-image\\.png|favicon\\.svg|favicon-192\\.png|favicon-512\\.png|apple-touch-icon\\.png).*)",
+      "source": "/((?!assets/|screenshots/|robots\\.txt|sitemap\\.xml|site\\.webmanifest|og-image\\.png|og-image\\.jpg|favicon\\.svg|favicon-192\\.png|favicon-512\\.png|apple-touch-icon\\.png).*)",
       "destination": "/index.html"
     }
   ]
